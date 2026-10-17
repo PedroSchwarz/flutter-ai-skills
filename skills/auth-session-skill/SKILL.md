@@ -1,11 +1,11 @@
 ---
 name: auth-session-skill
-description: Authentication session for Flutter. Covers token storage with flutter_secure_storage 11 plus a shared_preferences install marker that wipes the iOS Keychain after a reinstall, an in-memory token cache, an AuthRepository exposing a ValueStream<AuthStatus>, an app-scoped AuthBloc, a LoginCubit, logout and session-expiry cleanup, and Android backup pitfalls. Use when implementing or reviewing login/logout, storing tokens or secrets, restoring a session at startup, handling an expired/rejected refresh token, Keychain/Keystore issues, or "user is still logged in after reinstall". Trigger on flutter_secure_storage, Keychain, Keystore, SharedPreferencesAsync, access token, refresh token, AuthRepository, AuthBloc, login, logout, session.
+description: Authentication session for Flutter. Covers token storage with flutter_secure_storage 11 plus a shared_preferences install marker that wipes the iOS Keychain after a reinstall, an in-memory token cache, an AuthRepository exposing a ValueStream<AuthStatus>, the HTTP-layer refresh contract, session and login state with bloc/cubit or Riverpod/Provider/ValueNotifier, logout and session-expiry cleanup, and Android backup pitfalls. Use when implementing or reviewing login/logout, storing tokens or secrets, restoring a session at startup, handling an expired/rejected refresh token, Keychain/Keystore issues, or "user is still logged in after reinstall". Trigger on flutter_secure_storage, Keychain, Keystore, SharedPreferencesAsync, access token, refresh token, AuthRepository, AuthBloc, login, logout, session.
 ---
 
 # Auth session
 
-This skill builds on `bloc-skill` (Page-owned blocs, app-scoped singletons, the get_it `locator`), `rxdart-repository-skill` (`ValueStream` repositories) and `dio-networking-skill` (`ApiClient`, `AuthInterceptor`). Read the project's existing auth code first, and **match its conventions**.
+Read the project's existing auth code first, and **match its conventions**. The data layer (`SecureStorage`, `TokenStorage`, `AuthRepository`) works with any state management, DI and HTTP client. Only the UI wiring at the end depends on the project's stack, and there's a section for each common option.
 
 ```yaml
 dependencies:
@@ -17,6 +17,20 @@ dependencies:
 - **flutter_secure_storage 11** removed everything that was deprecated in 10: `encryptedSharedPreferences`, `sharedPreferencesName` (use `storageNamespace`), and the RSA-PKCS1 and AES-CBC ciphers. An app still on a version **older than 10** must ship a release on 10 first so existing data is migrated. Otherwise stored values are lost. `checkUpgradeStatus()` (11.1+) reports such a loss.
 - Use **`SharedPreferencesAsync`** (or `SharedPreferencesWithCache`), not the legacy `SharedPreferences.getInstance()`. On Android they're different stores, so don't mix them for the same keys.
 
+## Fit the project first
+
+Check `pubspec.yaml` and one existing feature, then pick the matching parts:
+
+| The project uses | Do this |
+|---|---|
+| `flutter_bloc` | UI wiring: **With bloc/cubit** (`AuthBloc` + `LoginCubit`) |
+| `flutter_riverpod`, `provider`, or plain widgets | Same data layer. UI wiring: `references/other-state-management.md` |
+| `get_it` | **Wiring with get_it** |
+| Other DI (Riverpod providers, constructor injection) | In `main()`: `final storage = SecureStorage(); await storage.init();` **before** `runApp`, then build `TokenStorage` → `ApiClient` → `AuthRepository` once and provide them the project's way |
+| `dio` | Implement **What the HTTP layer must do** as a `QueuedInterceptor` (notes there) |
+| `http` or another client | Implement the same contract in the project's client wrapper |
+| No `rxdart`, and adding it isn't wanted | Keep the same API (`status` stream + `currentStatus`) with a `StreamController<AuthStatus>.broadcast()` and a `_current` field. New listeners then don't get the current value automatically, so consumers must read `currentStatus` first |
+
 ## How the pieces fit
 
 ```
@@ -24,9 +38,9 @@ SecureStorage (Keychain/Keystore + install marker)
   -> TokenStorage (one JSON entry, in-memory cache)
        -> AuthInterceptor (adds the token, refreshes on 401, calls sessionExpired)
        -> AuthRepository (ValueStream<AuthStatus>: unknown / authenticated / unauthenticated)
-            -> AuthBloc (app-scoped: status + user -> AuthUnknown / Authenticated(user) / Unauthenticated)
+            -> session state, app-scoped (AuthBloc / a Riverpod Notifier / ...): status + user
                  -> router redirect, app-level cleanup listener
-            -> LoginCubit (screen-scoped: form submit, failure)
+            -> login form state, screen-scoped (LoginCubit / an autoDispose notifier / ...)
 ```
 
 ## Rules
@@ -39,15 +53,15 @@ SecureStorage (Keychain/Keystore + install marker)
 4. **Android backup is the opposite problem.** Auto Backup can restore the app's files while the Keystore key that encrypts the secure values isn't restored. Reads then throw (`Failed to unwrap key`). Set `android:allowBackup="false"` (or exclude the secure storage files; see `references/platform-setup.md`). Additionally, `SecureStorage.read` catches `PlatformException`, wipes, and returns `null`, which means signed out instead of a crash at startup.
 5. **Store both tokens as one JSON entry.** Two separate keys can be half-written (new access token, old refresh token) if the app dies in between.
 6. **Cache tokens in memory** (`TokenStorage`). Every request reads them, and Keychain/Keystore calls aren't free. A `write()`/`clear()` that lands while the first load is still running wins over the stored value (tested).
-7. **`AuthRepository` owns the status** as a `ValueStream<AuthStatus>`, following rxdart-repository-skill. Nothing else stores "is logged in".
+7. **`AuthRepository` owns the status.** It's a private `BehaviorSubject` exposed as a read-only `ValueStream<AuthStatus>`: new listeners get the current status at once, and `currentStatus` reads it synchronously. Nothing else stores "is logged in".
 8. **Startup doesn't validate the access token.** Having tokens means `authenticated`. An expired access token is refreshed by the first request, and a rejected refresh token ends the session via `sessionExpired()`. Don't decode the JWT `exp` to decide routing, because device clocks lie.
 9. **Logout is local-first.** Revoke the refresh token on the server as a best effort, then always clear tokens and emit `unauthenticated`, even offline.
-10. **Session expiry comes from the interceptor only.** `AuthInterceptor` clears tokens and calls `AuthRepository.sessionExpired()` when the refresh token is rejected. A network failure never logs out.
-11. **Two blocs, two jobs:**
-    - `AuthBloc` is app-scoped (a locator singleton). It maps status + user to `AuthState` and is read by the router and app-level listeners.
-    - `LoginCubit` is screen-scoped (a factory, owned by `LoginPage`). It submits the form and holds `LoginStatus`/`AuthFailure`.
+10. **Session expiry comes from the HTTP layer only.** When the refresh token is rejected, it clears the tokens and calls `AuthRepository.sessionExpired()`. A network failure never logs out.
+11. **Two state holders, two jobs:**
+    - **Session state** is app-scoped (`AuthBloc` as a singleton, or a non-autoDispose Riverpod `Notifier`). It maps status + user to the session and is read by the router and app-level listeners.
+    - **Login form state** is screen-scoped (`LoginCubit` owned by `LoginPage`, or an autoDispose notifier). It submits the form and holds `LoginStatus`/`AuthFailure`.
 
-    A successful login needs no navigation code: `AuthBloc` becomes `Authenticated` and the router redirect leaves `/login`.
+    A successful login needs no navigation code: the session becomes authenticated and the router redirect leaves `/login`.
 12. **All user data is cleared when the session ends**, whether by logout, expiry or rejection at startup. One app-level listener does it (see Cleanup). The singletons survive the session, so they must be reset explicitly.
 13. **Never log tokens.** `AuthTokens.toString()` is redacted. Don't put tokens in bloc state, analytics, crash reports or `HydratedBloc` storage.
 
@@ -274,10 +288,43 @@ class AuthRepository {
 }
 ```
 
-## AuthBloc (app-scoped)
+## What the HTTP layer must do
+
+`AuthRepository` uses a small `ApiClient`: `post(path, {Object? body, bool authenticated = true})` returns decoded JSON and throws only `ApiException`:
 
 ```dart
-// app/auth/bloc/auth_event.dart + auth_state.dart (same shapes as bloc-skill)
+enum ApiErrorType { network, timeout, cancelled, unauthorized, forbidden, notFound, conflict, validation, server, unknown }
+
+class ApiException implements Exception {
+  const ApiException(this.type, {this.statusCode, this.cause});
+  final ApiErrorType type;
+  final int? statusCode;
+  final Object? cause;
+}
+```
+
+If the project already has a client and error type, map them in `AuthRepository` instead of adding these.
+
+The client (or an interceptor around it) must:
+
+1. Attach `Authorization: Bearer <access>` from `TokenStorage.read()`, except for `authenticated: false` calls (login, register, refresh).
+2. On a 401, refresh **once** even when several requests fail together (single-flight: one shared refresh `Future`). Retry each failed request with the new token. A request whose token differs from the stored one was already refreshed by someone else, so it just retries.
+3. Write the new tokens before retrying (refresh tokens often rotate).
+4. On a rejected refresh (400/401/403 from the refresh endpoint): `tokens.clear()`, then `authRepository.sessionExpired()`. Look `AuthRepository` up lazily (e.g. `() => locator<AuthRepository>().sessionExpired()`), because it depends on the client itself.
+5. On a network error during the refresh: keep the tokens and fail the original request with `network`.
+
+**dio:** implement it as a `QueuedInterceptor` (it serializes `onError`, which gives you rule 2), and do the refresh **and** the retry with a second `Dio` that doesn't have this interceptor. Calling the main `Dio` from inside a `QueuedInterceptor` deadlocks as soon as that call fails. Clone `FormData` bodies before retrying them, since they're single-use. If `dio-networking-skill` is installed, it has the full, tested interceptor.
+
+**`http`:** wrap `http.Client` in the `ApiClient`. Keep a `Future<AuthTokens>? _refreshing` field, so concurrent 401s await the same refresh, and clear it when it completes.
+
+Test it: concurrent 401s cause one refresh, a rejected refresh ends the session, and an offline refresh keeps it.
+
+## With bloc/cubit
+
+### AuthBloc (app-scoped)
+
+```dart
+// app/auth/bloc/auth_event.dart + auth_state.dart
 sealed class AuthEvent {
   const AuthEvent();
 }
@@ -359,9 +406,10 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
 ```
 
 - `combineLatest2` of the two `ValueStream`s emits immediately with their current values. `restartable()` makes re-adding `AuthSubscriptionRequested` (e.g. a splash "Retry" button) resubscribe, which triggers the user load again.
-- **Offline at startup with no cached user** leaves the app on `AuthUnknown`. The splash shows a retry when `ConnectivityCubit` reports offline. Persisting the user (the cache-then-network pattern in rxdart-repository-skill) makes that case rare.
+- **Offline at startup with no cached user** leaves the app on `AuthUnknown`. The splash shows a retry while the device is offline. Caching the user locally (e.g. JSON in shared_preferences, emitted before the network refresh) makes that case rare.
+- `UserRepository` exposes `ValueStream<User?> user`, `refresh()` and `clear()` the same way `AuthRepository` exposes the status.
 
-## LoginCubit (screen-scoped)
+### LoginCubit (screen-scoped)
 
 ```dart
 // presentation/login/cubit/login_cubit.dart
@@ -399,9 +447,9 @@ class LoginCubit extends Cubit<LoginState> {
 }
 ```
 
-The `LoginPage` follows bloc-skill: `_cubit = locator<LoginCubit>()` in `initState`, closed in `dispose`, and child widgets get `onSubmitted: (email, password) => _cubit.submit(email: email, password: password)`.
+`LoginPage` is a `StatefulWidget`: it gets `_cubit = locator<LoginCubit>()` in `initState` and closes it in `dispose`. Child widgets get callbacks, not the cubit: `onSubmitted: (email, password) => _cubit.submit(email: email, password: password)`.
 
-## Bootstrap and locator
+## Wiring with get_it
 
 ```dart
 // app/di/locator.dart (excerpt)
@@ -442,12 +490,14 @@ Future<void> setupLocator({required AppConfig config}) async {
 }
 ```
 
-The lazy singletons that read tokens (`TokenStorage` and everything above it) are only created after `allReady()` has returned, which is why the wipe is guaranteed to happen first. `RealtimeClient` gets `tokenProvider: locator<TokenStorage>().readAccessToken`.
+The lazy singletons that read tokens (`TokenStorage` and everything above it) are only created after `allReady()` has returned, which is why the wipe is guaranteed to happen first. `createDio` builds the client with the interceptor from "What the HTTP layer must do". Anything else that needs the token (e.g. a WebSocket client) gets `locator<TokenStorage>().readAccessToken`.
+
+Without get_it, keep the same order by hand: `await secureStorage.init()` in `main()`, then construct the rest.
 
 ## Cleanup when the session ends
 
 ```dart
-// app/view/app.dart (inside the App State from bloc-skill)
+// app/view/app.dart: the app root's State (bloc version; Riverpod/Provider: references/other-state-management.md)
 BlocListener<AuthBloc, AuthState>(
   bloc: _authBloc,
   listenWhen: (previous, current) => previous is! Unauthenticated && current is Unauthenticated,
@@ -457,13 +507,13 @@ BlocListener<AuthBloc, AuthState>(
 
 Future<void> _clearSession() async {
   locator<UserRepository>().clear();
-  await HydratedBloc.storage.clear();
+  await HydratedBloc.storage.clear();              // if the project uses hydrated_bloc
   await locator<RealtimeClient>().disconnect();
   // + every other repository/app-scoped cubit that holds user data
 }
 ```
 
-This also fires on a cold start that resolves to `Unauthenticated` (`AuthUnknown` → `Unauthenticated`). That's intended: it clears data left behind by a session that expired while the app was closed. Screens are disposed by the router redirect, so their factory blocs close themselves.
+This also fires on a cold start that resolves to `Unauthenticated` (`AuthUnknown` → `Unauthenticated`). That's intended: it clears data left behind by a session that expired while the app was closed. Screens are disposed by the router redirect, so their screen-scoped state closes itself.
 
 ## Pitfalls checklist
 
@@ -474,7 +524,7 @@ This also fires on a cold start that resolves to `Unauthenticated` (`AuthUnknown
 - Two keys for access and refresh tokens.
 - "Logged in" tracked in more than one place (a bool in prefs, a bloc, the repository).
 - Logging out when a refresh fails because of the network.
-- Navigating manually after login instead of letting the redirect react to `AuthBloc`.
+- Navigating manually after login instead of letting the redirect react to the session state.
 - User data or hydrated state surviving logout.
 - Tokens in logs, state or crash reports.
 
@@ -482,3 +532,6 @@ This also fires on a cold start that resolves to `Unauthenticated` (`AuthUnknown
 
 - `references/platform-setup.md`: Android backup rules, minSdk, iOS/macOS Keychain notes (access groups, entitlements), web and desktop caveats.
 - `references/testing.md`: `SecureStorage` (fresh install, upgrade, failed wipe, unreadable values), `TokenStorage` races, `AuthRepository`, `AuthBloc` and `LoginCubit` tests.
+- `references/other-state-management.md`: session status, login form and cleanup with Riverpod, Provider or plain `ValueNotifier`.
+
+Optional, if installed: `dio-networking-skill` (the complete dio client and interceptor), `rxdart-repository-skill` (more on `ValueStream` repositories), `bloc-skill` (Page-owned blocs and the locator).

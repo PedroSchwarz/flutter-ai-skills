@@ -120,7 +120,7 @@ void main() {
 
 ## AuthBloc
 
-Back the repositories' `ValueStream` getters with real `BehaviorSubject`s (see rxdart-repository-skill testing):
+Back the repositories' `ValueStream` getters with real `BehaviorSubject`s. They replay like production, which a `StreamController` or `Stream.value` wouldn't:
 
 ```dart
   group('AuthBloc', () {
@@ -206,4 +206,4 @@ Back the repositories' `ValueStream` getters with real `BehaviorSubject`s (see r
 - `logout` while offline still clears tokens and emits `unauthenticated`.
 - `LoginCubit`: emits `submitting`, then `failure` with the `AuthFailure`. It trims the email. A second submit while submitting is ignored.
 
-The refresh flow (`AuthInterceptor`) is tested in dio-networking-skill `references/testing.md`.
+The refresh flow in the HTTP layer needs its own tests: concurrent 401s cause one refresh, a rejected refresh clears tokens and calls `sessionExpired()`, and an offline refresh keeps the tokens. With dio, run them through a real `Dio` with a fake `HttpClientAdapter`, so the interceptor chain runs for real.
