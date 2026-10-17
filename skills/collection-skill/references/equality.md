@@ -57,9 +57,9 @@ class Point {
 
 If `hashCode` uses `tags.hashCode` while `==` uses `ListEquality`, equal objects get different hashes. Sets and maps then keep duplicates or fail lookups.
 
-Why this matters with bloc and rxdart:
+Why this matters for state:
 - Bloc drops an `emit` whose state `==` the current one.
-- The `rxdart-repository-skill` `_set` guard skips equal values.
+- Riverpod notifiers and rxdart-backed repositories that skip equal values rely on `==` too.
 
 Identity equality on a list field makes every rebuild look like a change. Mutating a list in place and re-emitting it makes a real change look like no change.
 

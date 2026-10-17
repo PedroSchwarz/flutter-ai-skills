@@ -64,7 +64,7 @@ dependencies:
 
 ## Recipes for bloc state and repositories
 
-These fit the bloc-skill state shapes (immutable lists, items with an `id`).
+These fit typical immutable state (lists of models with an `id`), whatever holds the state.
 
 ```dart
 /// Appends a page, replacing items that are already loaded (same id) in place.
@@ -111,7 +111,7 @@ final byDoneThenTitle = todos.sorted(
 final runs = [1, 2, 6, 7, 9].splitBetween((a, b) => b - a > 1);     // [[1, 2], [6, 7], [9]]
 ```
 
-Put these transformations in the **bloc/cubit or repository**, not in `build()`. Grouping or sorting in `build()` reruns on every rebuild, and child widgets should receive ready-to-render data (bloc-skill rule 7). For an expensive derivation, compute it once when the source list changes and store it in state.
+Put these transformations in the **state holder (bloc, cubit, notifier) or repository**, not in `build()`. Grouping or sorting in `build()` reruns on every rebuild, and child widgets should receive ready-to-render data (bloc-skill rule 7). For an expensive derivation, compute it once when the source list changes and store it in state.
 
 ## Pitfalls checklist
 
