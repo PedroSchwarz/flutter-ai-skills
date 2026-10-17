@@ -163,6 +163,6 @@ Read the animated value from the transition widget (`FadeTransition.opacity.valu
 
 Removing a widget mid-animation is the cheapest leak test. If `dispose()` doesn't dispose the controller, it fails with "was disposed with an active Ticker" (verified).
 
-## Bloc-triggered effects
+## State-triggered effects
 
-Test them at the Page level: stub the cubit to fail, tap the button, `pump()` once (the listener's `setState`), then `pump(40ms)` and assert the child moved. The effect widget itself is tested in isolation by changing its `trigger`, as above.
+Test them at the screen level: make the state holder fail (stub the cubit, or set the notifier's state), tap the button, `pump()` once (the listener's `setState`), then `pump(40ms)` and assert the child moved. The effect widget itself is tested in isolation by changing its `trigger`, as above.

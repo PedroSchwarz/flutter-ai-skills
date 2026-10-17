@@ -1,11 +1,11 @@
 ---
 name: animation-skill
-description: Custom and explicit animations in Flutter (3.41). Covers choosing implicit vs explicit vs package/asset animations, AnimationController lifecycle (TickerProvider mixins, dispose, didUpdateWidget, no controllers in build), composing with CurvedAnimation/Interval/TweenSequence, staggered entrances, state-triggered effects (shake on error) driven from bloc state through the Page, gesture-driven motion with spring physics and fling velocity, repeating indicators, go_router custom page transitions and Hero, reduce-motion support, repaint cost, and widget tests that step through animations. Use when building or reviewing any custom animation, AnimationController, Tween, Transition widget, page transition, Hero, drag/fling physics, or animation tests. Trigger on AnimationController, Animation, Tween, CurvedAnimation, Interval, AnimatedBuilder, TickerProviderStateMixin, SpringSimulation, CustomTransitionPage, Hero, flutter_animate, Rive, Lottie.
+description: Custom and explicit animations in Flutter (3.41). Covers choosing implicit vs explicit vs package/asset animations, AnimationController lifecycle (TickerProvider mixins, dispose, didUpdateWidget, no controllers in build), composing with CurvedAnimation/Interval/TweenSequence, staggered entrances, state-triggered effects (shake on error) driven from bloc or Riverpod state through the screen, gesture-driven motion with spring physics and fling velocity, repeating indicators, go_router custom page transitions and Hero, reduce-motion support, repaint cost, and widget tests that step through animations. Use when building or reviewing any custom animation, AnimationController, Tween, Transition widget, page transition, Hero, drag/fling physics, or animation tests. Trigger on AnimationController, Animation, Tween, CurvedAnimation, Interval, AnimatedBuilder, TickerProviderStateMixin, SpringSimulation, CustomTransitionPage, Hero, flutter_animate, Rive, Lottie.
 ---
 
 # Custom animations
 
-This skill builds on `bloc-skill` (Page owns the bloc, children get data plus callbacks), `performance-skill` (repaint cost) and `accessibility-skill` (reduce motion). Read existing animation code first and **match its conventions** (e.g. if the project uses `flutter_animate`, keep using it).
+Animations here are plain Flutter and work with any state management. The state-triggered pattern shows a bloc version and a Riverpod version. Read existing animation code first and **match its conventions** (e.g. if the project uses `flutter_animate`, keep using it).
 
 ## Choose the cheapest tool that works
 
@@ -43,7 +43,7 @@ Explicit animations are for the cases in that one row. Reaching for `AnimationCo
 6. **Rebuild as little as possible per tick.**
    - Use the `*Transition` widgets (`FadeTransition`, `SlideTransition`, `ScaleTransition`, `RotationTransition`, `SizeTransition`), or `AnimatedBuilder` with a prebuilt `child`.
    - Never call `setState` inside `addListener` to animate.
-   - Wrap continuously running animations in a `RepaintBoundary` (performance-skill).
+   - Wrap continuously running animations in a `RepaintBoundary`, so they don't repaint the rest of the screen.
 7. **Compose, don't multiply controllers.** One controller plus `CurvedAnimation(parent:, curve: Interval(start, end, curve:))` per element drives a staggered sequence. Use `TweenSequence` for multi-phase values. Several controllers are only for independent timelines.
 8. **Curves give character:**
    - `easeOutCubic` for entrances, `easeIn` for exits, `easeInOut` for loops.
@@ -54,10 +54,10 @@ Explicit animations are for the cases in that one row. Reaching for `AnimationCo
    - Call `controller.stop()` when a new drag starts (so the user can catch a moving element).
    - On release, call `animateWith(SpringSimulation(spring, current, target, velocity))` with the **release velocity**, so it doesn't feel like hitting a wall.
 10. **Repeating animations run only while needed.** `repeat()` when active, `stop()` when not, and never leave a hidden indicator spinning. `pumpAndSettle` can't finish while one runs (see Tests).
-11. **Bloc-triggered effects are UI state.**
-    - The Page's `BlocListener` turns a state transition into a UI-only value (e.g. `_failedAttempts++`).
+11. **State-triggered effects are UI state.**
+    - The screen listens to its state holder (a `BlocListener`, `ref.listen`, a `ValueListenable` listener) and turns a state transition into a UI-only value (e.g. `_failedAttempts++`).
     - It passes that value to an effect widget that owns its controller and reacts in `didUpdateWidget`.
-    - The bloc never knows about animations. Children never see the bloc or a controller. An effect that must stay coordinated across siblings is driven by one Page-owned controller, passed down as `Animation<double>`.
+    - Business state never knows about animations. Child widgets never see the state holder or a controller. An effect that must stay coordinated across siblings is driven by one Page-owned controller, passed down as `Animation<double>`.
 12. **Await an animation's `TickerFuture`** (`await controller.forward()`) before a follow-up action, and check `mounted` after the await before using `context` or calling callbacks.
 
 ## Patterns
@@ -120,7 +120,7 @@ class _ShakeState extends State<Shake> with SingleTickerProviderStateMixin {
 }
 ```
 
-The Page turns bloc state into the trigger:
+With bloc, the Page turns state into the trigger:
 
 ```dart
 class _LoginPageState extends State<LoginPage> {
@@ -138,6 +138,39 @@ class _LoginPageState extends State<LoginPage> {
           ),
         ),
       );
+}
+```
+
+With Riverpod, `ref.listen` does the same:
+
+```dart
+// animation trigger from Riverpod
+enum SubmitStatus { idle, failure }
+
+final submitStatusProvider = NotifierProvider<SubmitStatusNotifier, SubmitStatus>(SubmitStatusNotifier.new);
+
+class SubmitStatusNotifier extends Notifier<SubmitStatus> {
+  @override
+  SubmitStatus build() => SubmitStatus.idle;
+  void fail() => state = SubmitStatus.failure;
+}
+
+class ShakeOnFailure extends ConsumerStatefulWidget {
+  const ShakeOnFailure({super.key, required this.child});
+  final Widget child;
+  @override
+  ConsumerState<ShakeOnFailure> createState() => _ShakeOnFailureState();
+}
+
+class _ShakeOnFailureState extends ConsumerState<ShakeOnFailure> {
+  int _failures = 0;
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(submitStatusProvider, (_, next) {
+      if (next == SubmitStatus.failure) setState(() => _failures++);
+    });
+    return Shake(trigger: _failures, child: widget.child);
+  }
 }
 ```
 
@@ -386,3 +419,5 @@ See `references/testing.md`: stepping time with `pump(duration)`, asserting mid-
 - No reduce-motion handling.
 - `context` or callbacks used after `await controller.forward()` without a `mounted` check.
 - An explicit controller where an implicit `Animated*` widget would do.
+
+Optional, if installed: `performance-skill` (repaint and rebuild cost), `accessibility-skill` (reduce motion and other settings), `bloc-skill` (Page-owned blocs).
