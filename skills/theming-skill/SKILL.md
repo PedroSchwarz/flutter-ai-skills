@@ -5,7 +5,7 @@ description: Material 3 theming and a small design system for Flutter (3.41). Co
 
 # Theming
 
-This skill builds on `bloc-skill` (the `ThemeCubit` HydratedCubit in persistence.md, the App State). Read the existing theme first. **Extend it rather than replacing it.**
+Theme code is plain Flutter. Only the dark-mode switch needs app state, and there's a bloc version and a `ValueNotifier` version. Read the existing theme first. **Extend it rather than replacing it.**
 
 ## Rules
 
@@ -29,8 +29,8 @@ This skill builds on `bloc-skill` (the `ThemeCubit` HydratedCubit in persistence
 7. **Bundle fonts.** Declare them in `pubspec.yaml` `fonts:` and set `ThemeData(fontFamily:)`. Don't fetch them at runtime (google_fonts' default), which flashes the fallback font and fails offline. If you use `google_fonts`, ship the files as assets and set `GoogleFonts.config.allowRuntimeFetching = false`.
 8. **Use `Color.withValues(alpha: 0.5)`**, not the deprecated `withOpacity`. Prefer a scheme role over alpha-blending a color.
 9. **Build `ThemeData` once.** Keep the light and dark themes as fields of the App State (or `static final`), not created inside `build()`. They're compared on every rebuild.
-10. **Dark mode is user-selectable and persisted:** `ThemeMode.system` by default, plus a `ThemeCubit` (HydratedCubit, app-scoped). `MaterialApp.router(theme:, darkTheme:, themeMode:)` picks the right one.
-11. **Text scales.** Never set fixed heights on text containers, and never clamp `TextScaler` globally to fix a layout (accessibility-skill).
+10. **Dark mode is user-selectable and persisted:** `ThemeMode.system` by default, held in one app-scoped place (a `HydratedCubit<ThemeMode>`, a Riverpod notifier, or a `ValueNotifier` saved to shared_preferences). `MaterialApp.router(theme:, darkTheme:, themeMode:)` picks the right one.
+11. **Text scales.** Never set fixed heights on text containers, and never clamp `TextScaler` globally to fix a layout.
 
 ## Tokens
 
@@ -214,11 +214,13 @@ class StatusChip extends StatelessWidget {
 }
 ```
 
-## Dark mode wiring (App State)
+## Dark mode wiring
+
+With bloc (`ThemeCubit` is a `HydratedCubit<ThemeState>` with `mode` and `modeChanged(ThemeMode)`):
 
 ```dart
 class _AppState extends State<App> {
-  final _themeCubit = locator<ThemeCubit>();      // app-scoped singleton (bloc-skill)
+  final _themeCubit = locator<ThemeCubit>();      // app-scoped singleton
   final _light = AppTheme.light();                // built once
   final _dark = AppTheme.dark();
   late final GoRouter _router = createRouter(locator<AuthBloc>());
@@ -236,7 +238,32 @@ class _AppState extends State<App> {
 }
 ```
 
-The settings Page offers the three modes and calls `_themeCubit.modeChanged(mode)` through a callback (bloc-skill rule 7). Status bar and navigation bar colors follow the theme automatically through `AppBarThemeData`. For edge-to-edge screens without an app bar, use `AnnotatedRegion<SystemUiOverlayStyle>`.
+Without a state management package:
+
+```dart
+// theming without bloc: ThemeMode in a ValueNotifier
+class ThemeModeApp extends StatefulWidget {
+  const ThemeModeApp({super.key, required this.themeMode, required this.home});
+  final ValueNotifier<ThemeMode> themeMode;
+  final Widget home;
+  @override
+  State<ThemeModeApp> createState() => _ThemeModeAppState();
+}
+
+class _ThemeModeAppState extends State<ThemeModeApp> {
+  final _light = ThemeData(colorSchemeSeed: Colors.indigo);
+  final _dark = ThemeData(colorSchemeSeed: Colors.indigo, brightness: Brightness.dark);
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+        valueListenable: widget.themeMode,
+        builder: (_, mode, _) => MaterialApp(theme: _light, darkTheme: _dark, themeMode: mode, home: widget.home),
+      );
+}
+```
+
+Load the saved mode before `runApp` (`ThemeMode.values.byName(await prefs.getString('theme_mode') ?? 'system')`) and save on change. With Riverpod, the same switch is `ref.watch(themeModeProvider)` in a `ConsumerWidget` root.
+
+The settings screen offers the three modes and changes them through a callback (child widgets don't touch the cubit or notifier). Status bar and navigation bar colors follow the theme automatically through `AppBarThemeData`. For edge-to-edge screens without an app bar, use `AnnotatedRegion<SystemUiOverlayStyle>`.
 
 ## Migrating hardcoded styles
 
@@ -291,3 +318,5 @@ void main() {
 ```
 
 Run every theme-dependent widget test in **both** themes (loop over them as above). Golden tests, if the project uses them, should also cover both.
+
+Optional, if installed: `accessibility-skill` (contrast and text scaling), `bloc-skill` (the persisted `ThemeCubit`).
