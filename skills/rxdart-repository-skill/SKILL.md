@@ -1,11 +1,11 @@
 ---
 name: rxdart-repository-skill
-description: Shared, observable state in a Flutter repository using rxdart's BehaviorSubject exposed as a ValueStream (rxdart 0.28). Use when a repository owns data that several blocs/cubits/screens must react to (current user, profile, settings, cart, session, feature flags); when deciding between BehaviorSubject, PublishSubject, StreamController.broadcast, a Future or bloc state; when exposing `repository.user` as a stream plus a synchronous `currentUser`; for optimistic updates with rollback, realtime pushes, cache-then-network, or combining repository streams in a bloc; or when testing such repositories and their consumers. Trigger on mentions of rxdart, BehaviorSubject, ValueStream, Subject, seeded, valueOrNull, combineLatest, or "make the app react when the repository changes".
+description: Shared, observable state in a Flutter repository using rxdart's BehaviorSubject exposed as a ValueStream (rxdart 0.28). Use when a repository owns data that several blocs/cubits/Riverpod notifiers/screens must react to (current user, profile, settings, cart, session, feature flags); when deciding between BehaviorSubject, PublishSubject, StreamController.broadcast, a Future or bloc state; when exposing `repository.user` as a stream plus a synchronous `currentUser`; for optimistic updates with rollback, realtime pushes, cache-then-network, or combining repository streams in a bloc; or when testing such repositories and their consumers. Trigger on mentions of rxdart, BehaviorSubject, ValueStream, Subject, seeded, valueOrNull, combineLatest, or "make the app react when the repository changes".
 ---
 
 # Observable repositories with BehaviorSubject + ValueStream
 
-This skill builds on `bloc-skill` (concrete repositories in `data/`, a get_it `locator`, Page-owned blocs, child widgets with callbacks). Follow that skill for everything outside the repository and how blocs consume it.
+The repository pattern here doesn't depend on any state management package. **Consuming it** shows bloc/cubit (the default), Riverpod and plain `ValueNotifier` versions.
 
 Before writing code, read `pubspec.yaml` and any existing repository. **Match the project's conventions.** If the repo already exposes repository streams some other way, follow it.
 
@@ -30,7 +30,7 @@ Use a `BehaviorSubject` in a repository **only** when the repository is the sing
 | Screen-only state: loading flags, form input, pagination | bloc/cubit state, **never** the repository |
 | Events with no "current value" (message received, toast, "session expired") | `StreamController.broadcast()` (or `PublishSubject`); late listeners must not get an old event |
 | A stream the server or SDK already provides (socket topic, Firestore snapshots) | pass it through as `Stream<T>`; add a subject only if you need `.value` or must merge it with local edits |
-| Auth status driving routing | an app-scoped `AuthBloc` fed by the repository's stream (see bloc-skill) |
+| Auth status driving routing | an app-scoped session state holder (`AuthBloc`, a Riverpod `Notifier`) fed by the repository's stream |
 
 Why not alternatives:
 - **`StreamController.broadcast()` + a field:** late subscribers miss the current value. You end up hand-writing a BehaviorSubject.
@@ -47,12 +47,12 @@ Why not alternatives:
 
    Other repositories change the data by calling this repository's methods, never by holding their own copy.
 4. **Immutable models with value equality** (Equatable or freezed). Never mutate the current object and `add` it again: the equality guard sees the same instance and drops the change, and consumers that compare old and new states see no difference.
-5. **Errors go to the caller, not into the subject.** Mutations throw a typed exception, as in bloc-skill. Don't use `_user.addError(...)` for a failed request. A BehaviorSubject **replays the last error** to every new listener until the next value arrives, so one failed save would break every screen opened afterwards. A failure is an operation result, not data.
+5. **Errors go to the caller, not into the subject.** Mutations throw a typed exception (`UserException(UserFailure.network)`). Don't use `_user.addError(...)` for a failed request. A BehaviorSubject **replays the last error** to every new listener until the next value arrives, so one failed save would break every screen opened afterwards. A failure is an operation result, not data.
 6. **Seed when there's an honest initial value.** Use `BehaviorSubject<User?>.seeded(null)` when "no user" is a real state, and `.value` is then always safe. Use an unseeded subject only when "not known yet" must differ from every real value. In that case read it with `valueOrNull`/`hasValue`, because `.value` on an empty subject throws `ValueStreamError`.
 7. **Loading and failure status live in the bloc.** The repository holds data, and the bloc holds `status`/`failure` for its screen. Don't add `isLoading` subjects to repositories.
-8. **Lifecycle: the locator owns it.** Register the repository with `registerLazySingleton(..., dispose: (r) => r.dispose())`. `dispose()` cancels any inner subscriptions and closes the subject. On logout call `clear()`, which emits `null`. **Never** close the subject on logout, because the singleton is reused by the next session. (If you use a get_it session scope, the scope's dispose closes it.)
+8. **Lifecycle: the DI container owns it.** Use one instance per app: get_it `registerLazySingleton(..., dispose: (r) => r.dispose())`, or a Riverpod `Provider` with `ref.onDispose(repository.dispose)`. `dispose()` cancels any inner subscriptions and closes the subject. On logout call `clear()`, which emits `null`. **Never** close the subject on logout, because the singleton is reused by the next session. (If you use a get_it session scope, the scope's dispose closes it.)
 9. **Derive in the consumer, not in getters.** A getter like `Stream<String?> get name => _user.map(...)` builds a new stream on every call. A getter that calls `shareValue()`/`publishValue()` also creates a new subject on every call and leaks it. Consumers write `repository.user.map((u) => u?.name).distinct()` themselves.
-10. **Widgets never subscribe.** Blocs and cubits consume the stream (`emit.forEach` or `emit.onEach` under `restartable()`, or a cancelled subscription in a cubit). Pages read the bloc as in bloc-skill. No `StreamBuilder` on a repository.
+10. **Leaf widgets never subscribe.** A state holder consumes the stream: a bloc (`emit.forEach`/`emit.onEach` under `restartable()`), a cubit (a subscription cancelled in `close()`), a Riverpod `Notifier`, or a `ValueStreamNotifier`. Widgets read that state holder. No `StreamBuilder` on a repository deep in the tree.
 11. **Concurrency: last write wins, rollback is conditional.** Updates are optimistic. On failure, roll back **only if** the subject still holds your optimistic value (`identical`), so a push, another edit or a logout that landed meanwhile isn't overwritten.
 
 ## Reference implementation
@@ -162,7 +162,7 @@ class UserRepository {
 ```
 
 ```dart
-// app/di/locator.dart
+// app/di/locator.dart (get_it)
 ..registerLazySingleton<UserRepository>(
   () => UserRepository(client: locator()),
   dispose: (r) => r.dispose(),
@@ -170,7 +170,7 @@ class UserRepository {
 ..registerFactory<ProfileCubit>(() => ProfileCubit(repository: locator()))
 ```
 
-Logout wiring (app layer, Option A in bloc-skill): when `AuthBloc` becomes unauthenticated, call `locator<UserRepository>().clear()`.
+Logout wiring (app layer): wherever the app reacts to the session ending (e.g. a listener on the auth state at the root), call `userRepository.clear()`.
 
 ## Consuming it
 
@@ -227,7 +227,7 @@ class ProfileCubit extends Cubit<ProfileState> {
 }
 ```
 
-`ProfileState` is a normal bloc-skill state: `User? user`, `ProfileStatus status` (`idle, loading, saving, failure`) and `UserFailure? failure`, with nullable fields set in copyWith through `() => value`.
+`ProfileState` is an Equatable state: `User? user`, `ProfileStatus status` (`idle, loading, saving, failure`) and `UserFailure? failure`, with nullable fields set in copyWith through `() => value`.
 
 Key points:
 - **The user only enters bloc state from the stream**, never from `refresh()`'s return value. So edits made elsewhere (another screen, a push, logout) show up here automatically, and there's exactly one path to test.
@@ -248,7 +248,47 @@ on<ProfileSubscriptionRequested>(
 );
 ```
 
-The Page adds `ProfileSubscriptionRequested` in `initState` (bloc-skill). `emit.onEach` cancels the subscription when the bloc closes, so there's nothing to clean up. Use `emit.forEach` instead when every value maps to a new state and the duplicate first state doesn't matter.
+The screen adds `ProfileSubscriptionRequested` when it opens (e.g. in its `initState`). `emit.onEach` cancels the subscription when the bloc closes, so there's nothing to clean up. Use `emit.forEach` instead when every value maps to a new state and the duplicate first state doesn't matter.
+
+### Riverpod
+
+```dart
+class CurrentUserNotifier extends Notifier<User?> {
+  @override
+  User? build() {
+    final repository = ref.watch(userRepositoryProvider);
+    final subscription = repository.user.listen((user) => state = user);
+    ref.onDispose(subscription.cancel);
+    return repository.currentUser; // synchronous: no loading frame
+  }
+}
+
+final currentUserProvider = NotifierProvider<CurrentUserNotifier, User?>(CurrentUserNotifier.new);
+```
+
+The same rule applies: the initial value comes from the snapshot, then changes come from the stream. A `StreamProvider` also works, but starts as `AsyncLoading` for one frame. Loading and failure of `refresh()`/`updateName()` belong in a separate (autoDispose) screen notifier, as `ProfileStatus` does in the cubit.
+
+### Without a state management package
+
+```dart
+/// Exposes a repository's ValueStream as a ValueListenable, for apps without bloc/riverpod.
+/// The initial value is read synchronously, so the first frame already has data.
+class ValueStreamNotifier<T> extends ValueNotifier<T> {
+  ValueStreamNotifier(ValueStream<T> stream) : super(stream.value) {
+    _subscription = stream.listen((v) => value = v); // ValueNotifier skips equal values
+  }
+
+  late final StreamSubscription<T> _subscription;
+
+  @override
+  void dispose() {
+    _subscription.cancel();
+    super.dispose();
+  }
+}
+```
+
+`ValueListenableBuilder(valueListenable: notifier, ...)` rebuilds on changes. Create the notifier in the screen's `State` and dispose it there.
 
 ### Derived and combined
 
@@ -292,3 +332,5 @@ _subscription = Rx.combineLatest2(
 
 - `references/patterns.md`: realtime pushes merged into the subject, cache-then-network, unseeded subjects, collections keyed by id, session scopes, and when to switch to a local database stream.
 - `references/testing.md`: testing the repository with `emitsInOrder`, stubbing `ValueStream` getters with a real `BehaviorSubject` in bloc/cubit tests, and testing the rollback race.
+
+Optional, if installed: `bloc-skill` (Page-owned blocs and the locator), `auth-session-skill` (where `clear()` is called on logout).

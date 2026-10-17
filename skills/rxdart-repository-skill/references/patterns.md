@@ -2,7 +2,7 @@
 
 ## Realtime pushes into the same subject
 
-When the server pushes changes (see bloc-skill `realtime-websockets.md` for `RealtimeClient`), the repository subscribes once and routes pushes through the same `_set`. Consumers then can't tell a push from a local edit, which is the point.
+When the server pushes changes (a WebSocket client exposing `topic(name)` as a `Stream<Map<String, dynamic>>`), the repository subscribes once and routes pushes through the same `_set`. Consumers then can't tell a push from a local edit, which is the point.
 
 ```dart
 class UserRepository {
@@ -78,9 +78,9 @@ A consumer interested in one entity derives it: `items.map((all) => all.firstWhe
 
 ## Session scopes
 
-With bloc-skill's Option B (a get_it `session` scope), register user-specific repositories inside the scope with `dispose: (r) => r.dispose()`. Popping the scope closes their subjects. Every Page using them must already be gone (the logout redirect does that), and in-flight requests are safe because `_set` checks `isClosed`.
+With a get_it `session` scope (`pushNewScope` on login, `popScopesTill` on logout), register user-specific repositories inside the scope with `dispose: (r) => r.dispose()`. Popping the scope closes their subjects. Every Page using them must already be gone (the logout redirect does that), and in-flight requests are safe because `_set` checks `isClosed`.
 
-With Option A (singletons), `clear()` must reset **every** subject the repository owns and cancel session-only subscriptions.
+With app-lifetime singletons instead, `clear()` must reset **every** subject the repository owns and cancel session-only subscriptions.
 
 ## When to outgrow a subject
 
