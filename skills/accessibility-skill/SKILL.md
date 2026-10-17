@@ -5,7 +5,7 @@ description: Accessibility (a11y) for Flutter apps (3.41). Covers screen readers
 
 # Accessibility
 
-This skill builds on `bloc-skill` (child widgets take data plus callbacks, which makes them easy to test in isolation) and `theming-skill` (contrast-checked color pairs). Accessibility is part of "done" for every widget, not a later pass.
+Everything here is plain Flutter and works with any state management. Widgets that take data plus callbacks are the easiest to test this way. Accessibility is part of "done" for every widget, not a later pass.
 
 ## Rules
 
@@ -202,7 +202,7 @@ void main() {
 - The guidelines: `androidTapTargetGuideline`, `iOSTapTargetGuideline`, `labeledTapTargetGuideline`, `textContrastGuideline`. They **skip nodes touching the screen edge**, so center the widget under test (as `_app` does).
 - **Async matchers can't be negated.** `expectLater(tester, isNot(meetsGuideline(...)))` doesn't work. Evaluate directly: `(await guideline.evaluate(tester)).passed`.
 - `matchesSemantics` is exact (every flag and action must be listed). `isSemantics` checks only what you pass. Use it for "has role, label and tap". `containsSemantics` is deprecated since 3.40; use `isSemantics` instead.
-- Run the guideline checks on every Page test (bloc-skill Page tests) in both themes (theming-skill) and at text scale 2.0.
+- Run the guideline checks on every screen test, in light and dark themes, and at text scale 2.0.
 
 ## Review checklist
 
@@ -215,3 +215,5 @@ void main() {
 - Hint-only text fields. Errors shown only as red borders.
 - Hardcoded English semantics labels.
 - Animations ignoring `disableAnimationsOf`.
+
+Optional, if installed: `theming-skill` (contrast-checked color pairs), `animation-skill` (reduce motion in custom animations).
