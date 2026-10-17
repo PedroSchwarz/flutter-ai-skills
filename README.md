@@ -28,6 +28,7 @@ The repo is private, so this uses your local git credentials (SSH key or `gh aut
 | `theming-skill` | Material 3 themes, `ThemeExtension` tokens, dark mode, contrast |
 | `performance-skill` | Profiling, rebuild scoping, lists, images, isolates, animations, perf tests |
 | `accessibility-skill` | Semantics, tap targets, text scaling, announcements, guideline tests |
+| `animation-skill` | Implicit vs explicit, AnimationController lifecycle, staggered/state-triggered/gesture-physics animations, go_router transitions, Hero, animation tests |
 
 The skills reference each other (e.g. the auth skill wires into the dio interceptor and the bloc locator), so they're designed to be installed together.
 
