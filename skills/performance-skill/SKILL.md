@@ -5,7 +5,7 @@ description: Flutter runtime performance in production apps. Covers measuring in
 
 # Performance
 
-This skill builds on `bloc-skill` (Page-owned blocs, child widgets with data and callbacks, `BlocSelector`). **Measure first.** Most "optimizations" without a profile are noise. Fix the measured bottleneck, then measure again.
+**Measure first.** Most "optimizations" without a profile are noise. Fix the measured bottleneck, then measure again.
 
 ## Measure
 
@@ -19,11 +19,11 @@ This skill builds on `bloc-skill` (Page-owned blocs, child widgets with data and
 ## Rules
 
 1. **Scope rebuilds to the state they use.**
-   - Use `BlocSelector` for one derived value, `buildWhen` for a coarse filter, and several small builders instead of one around the whole Page (bloc-skill).
+   - Watch only what a widget shows. bloc: `BlocSelector` for one derived value, `buildWhen` for a coarse filter. Riverpod: a derived provider or `ref.watch(p.select(...))`. provider: `context.select`. Use several small builders instead of one around the whole screen.
    - Extract subtrees into **widget classes** (not helper methods returning widgets), so they get their own element and can be `const`.
 2. **`const` everywhere it compiles** (`prefer_const_constructors` lint). A `const` subtree is skipped entirely on rebuild.
 3. **Lazy lists for anything that can grow:** `ListView.builder` / `SliverList.builder` / `GridView.builder`. Never `Column(children: items.map(...))` inside a `SingleChildScrollView` for unbounded data. Give fixed-height rows `itemExtent` or `prototypeItem` (cheaper layout, better scrollbar), and give items a `ValueKey(id)`.
-4. **Compute in the bloc, not in `build()`.** Sorting, grouping and filtering happen when state changes (collection-skill), not on every frame or rebuild.
+4. **Compute in the state holder, not in `build()`.** Sorting, grouping and filtering happen when state changes, not on every frame or rebuild.
 5. **Decode images at display size.** Use `cacheWidth`/`cacheHeight` (or `ResizeImage`). A full-resolution photo in a 40 px avatar costs megabytes of GPU memory per image and causes raster jank. Use network images with caching and placeholders. `cached_network_image` 4.x needs Flutter ≥ 3.44, so use `^3.4.1` on 3.41.
 6. **CPU work over ~a few ms goes to an isolate:** `Isolate.run(() => ...)`. That covers parsing big payloads you didn't get through dio (dio already decodes responses over 50 KB in the background), image processing, crypto, diffing large lists. The closure must only capture sendable data.
 7. **Animations:**
@@ -41,7 +41,7 @@ This skill builds on `bloc-skill` (Page-owned blocs, child widgets with data and
     - Keep `bootstrap` to what the first frame needs: locator registration is lazy, and the database and network open on first use.
     - Defer SDK inits that aren't needed for the first screen (analytics, remote config) until after `runApp`.
     - Keep the native splash until the first meaningful frame. Measure with `flutter run --profile --trace-startup`.
-11. **Memory:** every `StreamSubscription`, controller, `FocusNode`, `ScrollController` and timer is disposed. Factory blocs are closed by their Page (bloc-skill). A screen that leaks once leaks every visit.
+11. **Memory:** every `StreamSubscription`, controller, `FocusNode`, `ScrollController` and timer is disposed. Screen-scoped state holders (blocs, notifiers) are closed or disposed with their screen. A screen that leaks once leaks every visit.
 12. **App size:** `flutter build appbundle --analyze-size` / `flutter build ipa --analyze-size`. Icon fonts are tree-shaken by default (don't pass `--no-tree-shake-icons`). Compress images (WebP), and ship `--split-debug-info` + `--obfuscate` for release (observability-skill).
 
 ## Patterns
@@ -66,7 +66,7 @@ class TodoListView extends StatelessWidget {
 }
 ```
 
-Extracted, const-friendly row (the Page passes data plus callbacks, as in bloc-skill):
+Extracted, const-friendly row (the screen passes data plus callbacks):
 
 ```dart
 class TodoTile extends StatelessWidget {
@@ -142,7 +142,29 @@ class _PulseState extends State<Pulse> with SingleTickerProviderStateMixin {
 }
 ```
 
-Rebuild only when a derived value changes (verified):
+Rebuild only when a derived value changes, with Riverpod or provider:
+
+```dart
+// performance: rebuild only for a derived value
+final doneCountProvider = Provider.autoDispose<int>(
+  (ref) => ref.watch(todosProvider).value?.where((t) => t.done).length ?? 0,
+);
+
+class DoneCount extends ConsumerWidget {
+  const DoneCount({super.key});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => Text('${ref.watch(doneCountProvider)} done');
+}
+
+class ProviderDoneCount extends StatelessWidget {
+  const ProviderDoneCount({super.key});
+  @override
+  Widget build(BuildContext context) =>
+      Text('${context.select<List<Todo>, int>((todos) => todos.where((t) => t.done).length)} done');
+}
+```
+
+With bloc (verified):
 
 ```dart
   testWidgets('BlocSelector rebuilds only when the selected value changes', (tester) async {
