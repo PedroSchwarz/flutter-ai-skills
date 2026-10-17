@@ -1,0 +1,356 @@
+---
+name: drift-offline-first-skill
+description: Local database and offline-first data with drift 2.34 (SQLite) in Flutter. Covers tables, the database class with drift_flutter, reactive `watch()` queries feeding blocs, a store/DAO layer, offline-first repositories (local writes with pending flags and tombstones, single-flight sync, pull without clobbering unsynced edits), migrations with make-migrations, clearing data on logout, web setup, and in-memory database tests. Use when adding persistence beyond key-value prefs, caching API data for offline use, syncing local changes, writing drift tables/queries/migrations, or testing database code. Trigger on drift, moor, sqlite, sqflite, offline, cache, sync, outbox, migration, schemaVersion, watch().
+---
+
+# Offline-first with drift
+
+This skill builds on `bloc-skill` (concrete repositories, the locator, `emit.forEach`), `dio-networking-skill` (`ApiClient`, `ApiException`) and `auth-session-skill` (clearing data on logout). Read the project's existing persistence first and **match it**.
+
+```yaml
+# Dart >= 3.13 / no freezed 3: latest
+dependencies:
+  drift: ^2.35.2
+  drift_flutter: ^0.3.1      # opens the database (native isolate + web worker)
+  path_provider: ^2.1.6
+dev_dependencies:
+  drift_dev: ^2.35.1
+  build_runner: ^2.15.1
+```
+
+**Version note (verified Oct 2026):** every drift_dev after 2.34.0 needs `analyzer` ≥ 13, and **freezed 3.x** (the line for Dart < 3.13) caps `analyzer` below that. So with freezed 3, pub can only pick `drift_dev 2.34.0`. That version's `make-migrations` **fails to compile against drift 2.34.4** (`allSchemaEntities` isn't defined). Pin both exactly:
+
+```yaml
+dependencies:
+  drift: 2.34.0          # matches drift_dev 2.34.0 (freezed 3 projects)
+dev_dependencies:
+  drift_dev: 2.34.0
+```
+
+Move both to the latest together once the project is on freezed 4.
+
+## When to use a database
+
+| Data | Store |
+|---|---|
+| Settings, flags, the install marker | `SharedPreferencesAsync` |
+| Tokens, secrets | `SecureStorage` (auth-session-skill) |
+| One small object shared live in memory (the current user) | `BehaviorSubject` repository (rxdart-repository-skill), optionally cached as JSON |
+| Lists the user browses offline, edits that must survive restarts, anything queried/sorted/filtered | **drift** |
+| A screen's UI state across restarts (draft form, selected tab) | `HydratedCubit` (bloc-skill persistence) |
+
+## Layering
+
+```
+data/db/
+  app_database.dart      tables + AppDatabase (schemaVersion, migrations, how to open)
+  todos_store.dart       all SQL for one feature: watch/insert/update/delete -> models
+data/todos/
+  todos_repository.dart  offline-first: watches the store, syncs with ApiClient
+```
+
+- **Drift row classes (`TodoRow`) never leave `data/`.** The store maps them to models (`Todo`), so blocs and widgets don't depend on the schema.
+- **One `AppDatabase` per app**, registered as a lazy singleton with `dispose: (db) => db.close()`. Opening several connections to the same file causes "database is locked" errors.
+- **Stores hold the queries; repositories hold the policy** (when to sync, who wins a conflict). Don't put `select(...)` in repositories, or HTTP in stores.
+
+## Rules
+
+1. **The database is the source of truth for offline data.** Blocs `emit.forEach(repository.watchTodos())`. Network responses are written **into** the database, and the UI updates through the watch stream. They are never emitted directly.
+2. **Writes are local first.** Update the row, set `pendingSync`, return, then call `sync()` without awaiting it. The UI reacts instantly, and the change survives a kill or an offline period.
+3. **Deletes are tombstones** (`deleted = true`, `pendingSync = true`) until the server confirms. Queries filter `deleted.not()`.
+4. **A pull never overwrites unsynced local edits.** `replaceFromServer` skips pending ids and removes only synced rows the server no longer has. Push before pull (`refresh()` calls `sync()` first).
+5. **Confirm only what was sent.** After a successful push, clear `pendingSync` **only if `updatedAt` didn't change** since the row was read. An edit made while the request was in flight stays pending (tested).
+6. **`sync()` is single-flight** (a shared `Future`). Triggers (app resume, connectivity back, after login, after a write) can fire together safely.
+7. **Conflict policy is explicit.** The default here is "server wins on rejection, last write wins otherwise". Connectivity errors leave rows pending. A 4xx rejection drops the local change (the next pull restores server state). If the domain needs merging, add a `version` column and handle 409 explicitly.
+8. **Multi-row writes run in `transaction`/`batch`.** One transaction per server snapshot means watchers see one update, not N.
+9. **Open with `drift_flutter`'s `driftDatabase`**, in `getApplicationSupportDirectory` (not Documents, which is user-visible on iOS with file sharing). It runs SQLite on a background isolate, so queries don't jank the UI.
+10. **Every schema change bumps `schemaVersion` and adds a migration step.** Generate the schema snapshots with `make-migrations`, and commit them along with the generated migration tests (see references/migrations-and-testing.md).
+11. **Logout deletes local user data** in the session cleanup listener (auth-session-skill), e.g. `await locator<AppDatabase>().wipe()`.
+12. **Don't watch inside `build()`.** A watch stream belongs to a bloc (`emit.forEach` under `restartable()`), which cancels it on close.
+
+## Database
+
+```dart
+// data/db/app_database.dart
+import 'package:drift/drift.dart';
+import 'package:drift_flutter/drift_flutter.dart';
+import 'package:path_provider/path_provider.dart';
+
+part 'app_database.g.dart';
+
+@DataClassName('TodoRow')
+class TodoEntries extends Table {
+  TextColumn get id => text()();
+  TextColumn get title => text()();
+  BoolColumn get done => boolean().withDefault(const Constant(false))();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  /// Changed locally, not yet confirmed by the server.
+  BoolColumn get pendingSync => boolean().withDefault(const Constant(false))();
+
+  /// Deleted locally; the row stays until the server confirms (tombstone).
+  BoolColumn get deleted => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+@DriftDatabase(tables: [TodoEntries])
+class AppDatabase extends _$AppDatabase {
+  AppDatabase([QueryExecutor? executor]) : super(executor ?? _open());
+
+  @override
+  int get schemaVersion => 1;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onCreate: (m) => m.createAll(),
+        beforeOpen: (details) async {
+          await customStatement('PRAGMA foreign_keys = ON');
+        },
+      );
+
+  static QueryExecutor _open() => driftDatabase(
+        name: 'app',
+        // Support dir: not user-visible (Documents is, on iOS with file sharing) and not a cache.
+        native: const DriftNativeOptions(databaseDirectory: getApplicationSupportDirectory),
+        web: DriftWebOptions(
+          sqlite3Wasm: Uri.parse('sqlite3.wasm'),
+          driftWorker: Uri.parse('drift_worker.js'),
+        ),
+      );
+}
+```
+
+Run `dart run build_runner build -d` to generate `app_database.g.dart` (`TodoRow`, `TodoEntriesCompanion`).
+
+## Store
+
+```dart
+// data/db/todos_store.dart
+/// All SQL for todos. Repositories use this, never the tables directly.
+class TodosStore {
+  TodosStore(this._db);
+  final AppDatabase _db;
+
+  Stream<List<Todo>> watchAll() {
+    final query = _db.select(_db.todoEntries)
+      ..where((t) => t.deleted.not())
+      ..orderBy([(t) => OrderingTerm.desc(t.updatedAt), (t) => OrderingTerm.asc(t.id)]);
+    return query.watch().map((rows) => rows.map(_toModel).toList());
+  }
+
+  Future<List<TodoRow>> pending() =>
+      (_db.select(_db.todoEntries)..where((t) => t.pendingSync)).get();
+
+  /// Server snapshot -> local. Rows with unsynced local changes are left alone;
+  /// rows the server no longer has are removed (unless pending).
+  Future<void> replaceFromServer(List<Todo> remote, DateTime now) => _db.transaction(() async {
+        final pendingIds = {for (final r in await pending()) r.id};
+        await _db.batch((b) {
+          b.insertAllOnConflictUpdate(_db.todoEntries, [
+            for (final t in remote)
+              if (!pendingIds.contains(t.id))
+                TodoEntriesCompanion.insert(id: t.id, title: t.title, done: Value(t.done), updatedAt: now),
+          ]);
+        });
+        final remoteIds = remote.map((t) => t.id).toList();
+        await (_db.delete(_db.todoEntries)
+              ..where((t) => t.id.isNotIn(remoteIds) & t.pendingSync.not()))
+            .go();
+      });
+
+  Future<void> setDone(String id, {required bool done, required DateTime now}) =>
+      (_db.update(_db.todoEntries)..where((t) => t.id.equals(id))).write(
+        TodoEntriesCompanion(done: Value(done), updatedAt: Value(now), pendingSync: const Value(true)),
+      );
+
+  Future<void> markDeleted(String id, DateTime now) =>
+      (_db.update(_db.todoEntries)..where((t) => t.id.equals(id))).write(
+        TodoEntriesCompanion(deleted: const Value(true), pendingSync: const Value(true), updatedAt: Value(now)),
+      );
+
+  /// Server confirmed [row]. Only clear the flag if nothing changed since we read it.
+  Future<void> confirm(TodoRow row) => _db.transaction(() async {
+        final current = await (_db.select(_db.todoEntries)..where((t) => t.id.equals(row.id))).getSingleOrNull();
+        if (current == null || current.updatedAt != row.updatedAt) return; // edited again: keep pending
+        if (current.deleted) {
+          await (_db.delete(_db.todoEntries)..where((t) => t.id.equals(row.id))).go();
+        } else {
+          await (_db.update(_db.todoEntries)..where((t) => t.id.equals(row.id)))
+              .write(const TodoEntriesCompanion(pendingSync: Value(false)));
+        }
+      });
+
+  Future<void> clear() => _db.delete(_db.todoEntries).go();
+
+  static Todo _toModel(TodoRow r) => Todo(id: r.id, title: r.title, done: r.done);
+}
+```
+
+## Offline-first repository
+
+```dart
+// data/todos/todos_repository.dart
+/// Offline-first: the database is the source of truth, the network only feeds it.
+class OfflineTodosRepository {
+  OfflineTodosRepository({required ApiClient client, required TodosStore store, DateTime Function()? clock})
+      : _client = client,
+        _store = store,
+        _clock = clock ?? DateTime.now;
+
+  final ApiClient _client;
+  final TodosStore _store;
+  final DateTime Function() _clock;
+  Future<void>? _syncing;
+
+  /// Emits immediately from disk, then again after every local or remote change.
+  Stream<List<Todo>> watchTodos() => _store.watchAll();
+
+  /// Pull. Pushes pending changes first so the snapshot already contains them.
+  Future<void> refresh() async {
+    await sync();
+    try {
+      final json = await _client.get('/todos');
+      final remote = (json as List).map((e) => Todo.fromJson(e as Map<String, dynamic>)).toList();
+      await _store.replaceFromServer(remote, _clock());
+    } on ApiException catch (e) {
+      throw TodosException(_failure(e), e);
+    }
+  }
+
+  /// Local first: the UI updates from the database immediately, sync happens after.
+  Future<void> toggle(Todo todo) async {
+    await _store.setDone(todo.id, done: !todo.done, now: _clock());
+    unawaited(sync());
+  }
+
+  Future<void> delete(String id) async {
+    await _store.markDeleted(id, _clock());
+    unawaited(sync());
+  }
+
+  /// Push pending rows. Single-flight; offline just leaves them pending for next time.
+  Future<void> sync() => _syncing ??= _push().whenComplete(() => _syncing = null);
+
+  Future<void> _push() async {
+    for (final row in await _store.pending()) {
+      try {
+        if (row.deleted) {
+          await _client.delete('/todos/${row.id}');
+        } else {
+          await _client.patch('/todos/${row.id}', body: {'done': row.done});
+        }
+        await _store.confirm(row);
+      } on ApiException catch (e) {
+        if (e.isConnectivity) return; // try again on the next sync trigger
+        if (e.type == ApiErrorType.notFound && row.deleted) {
+          await _store.confirm(row); // already gone on the server
+          continue;
+        }
+        // Rejected (validation/conflict): server wins. The next refresh overwrites it.
+        await _store.confirm(row);
+      }
+    }
+  }
+
+  Future<void> clear() => _store.clear();
+
+  static TodosFailure _failure(ApiException e) => switch (e.type) {
+        ApiErrorType.network || ApiErrorType.timeout => TodosFailure.network,
+        ApiErrorType.unauthorized => TodosFailure.unauthorized,
+        _ => TodosFailure.unknown,
+      };
+}
+```
+
+## Bloc
+
+```dart
+// presentation/todos/bloc (excerpt; events as in bloc-skill)
+enum TodosSyncStatus { idle, refreshing, offline }
+
+final class TodosState extends Equatable {
+  const TodosState({this.todos = const [], this.loaded = false, this.sync = TodosSyncStatus.idle});
+  final List<Todo> todos;
+  final bool loaded; // first emission from disk arrived
+  final TodosSyncStatus sync;
+  TodosState copyWith({List<Todo>? todos, bool? loaded, TodosSyncStatus? sync}) =>
+      TodosState(todos: todos ?? this.todos, loaded: loaded ?? this.loaded, sync: sync ?? this.sync);
+  @override
+  List<Object?> get props => [todos, loaded, sync];
+}
+
+class TodosBloc extends Bloc<TodosEvent, TodosState> {
+  TodosBloc({required OfflineTodosRepository repository})
+      : _repository = repository,
+        super(const TodosState()) {
+    on<TodosSubscriptionRequested>(
+      (event, emit) => emit.forEach<List<Todo>>(
+        _repository.watchTodos(),
+        onData: (todos) => state.copyWith(todos: todos, loaded: true),
+      ),
+      transformer: restartable(),
+    );
+    on<TodosRefreshRequested>(_onRefresh, transformer: droppable());
+    on<TodosToggled>((event, emit) => _repository.toggle(event.todo));
+  }
+
+  final OfflineTodosRepository _repository;
+
+  Future<void> _onRefresh(TodosRefreshRequested event, Emitter<TodosState> emit) async {
+    emit(state.copyWith(sync: TodosSyncStatus.refreshing));
+    try {
+      await _repository.refresh();
+      emit(state.copyWith(sync: TodosSyncStatus.idle));
+    } on TodosException catch (e) {
+      // Cached data stays on screen; only the sync indicator changes.
+      emit(state.copyWith(sync: e.failure == TodosFailure.network ? TodosSyncStatus.offline : TodosSyncStatus.idle));
+    }
+  }
+}
+```
+
+- `loaded` distinguishes "no rows yet" (show a spinner until the first emission from disk) from "empty list" (show the empty state). The first emission arrives within milliseconds, even offline.
+- A failed refresh doesn't replace the list with an error screen. Cached data stays, and only `sync` changes (show a small "offline" banner).
+
+## Sync triggers (app layer)
+
+```dart
+// app/sync/sync_triggers.dart: started in the App State after login, disposed on logout
+final _lifecycle = AppLifecycleListener(onResume: () => unawaited(locator<OfflineTodosRepository>().sync()));
+// connectivity_plus ^7.3.2:
+final _connectivity = Connectivity().onConnectivityChanged.listen((results) {
+  if (!results.contains(ConnectivityResult.none)) unawaited(locator<OfflineTodosRepository>().sync());
+});
+```
+
+Connectivity events only *hint* that the network is back, so sync failures still have to be handled. For sync while the app is closed, use `workmanager` (Android) or BGTaskScheduler. Keep it optional: on-resume sync covers most apps.
+
+## Logout
+
+```dart
+extension WipeAll on AppDatabase {
+  Future<void> wipe() => transaction(() async {
+        for (final table in allTables) {
+          await delete(table).go();
+        }
+      });
+}
+```
+
+## Pitfalls checklist
+
+- Emitting network responses directly instead of writing them to the database, so two sources of truth flicker.
+- `replaceFromServer` overwriting pending local edits, or deleting rows that only exist locally.
+- Clearing `pendingSync` without checking `updatedAt`, which loses the edit made mid-request.
+- Concurrent `sync()` runs, which double-POST.
+- Drift row classes in bloc state.
+- Several `AppDatabase` instances.
+- Forgetting a migration, so users upgrading crash with "no such column".
+- Opening the database in Documents (iOS) or in a temp/cache directory.
+- Watch streams subscribed in widgets.
+
+## References
+
+- `references/migrations-and-testing.md`: `make-migrations` setup, writing `stepByStep` migrations, generated schema tests, in-memory database tests for stores and repositories, and the web setup (`sqlite3.wasm`, `drift_worker.js`).
