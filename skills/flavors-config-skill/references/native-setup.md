@@ -115,4 +115,4 @@ flutter build ipa       --release --flavor production --dart-define-from-file=co
   --export-options-plist=ios/ExportOptions.plist
 ```
 
-Add `--obfuscate --split-debug-info=build/symbols` for store builds, and upload the symbols to the crash reporter (observability-skill). Without them, stack traces can't be read.
+Add `--obfuscate --split-debug-info=build/symbols` for store builds, and upload the symbols to the crash reporter (Sentry or Crashlytics). Without them, stack traces can't be read.

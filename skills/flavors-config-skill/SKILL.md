@@ -5,7 +5,7 @@ description: Build flavors and environment configuration for Flutter (developmen
 
 # Flavors and AppConfig
 
-Read the project first (`android/app/build.gradle(.kts)`, `ios/Runner.xcodeproj` schemes, `main*.dart`, existing config files) and **extend what exists**. This skill feeds `AppConfig` to `bloc-skill`'s `bootstrap`/`setupLocator` and to `dio-networking-skill`'s `createDio`.
+Read the project first (`android/app/build.gradle(.kts)`, `ios/Runner.xcodeproj` schemes, `main*.dart`, existing config files) and **extend what exists**. `AppConfig` is a plain class, so it works with any DI or state management: pass it to whatever builds the HTTP client, the crash reporter and the rest at startup.
 
 ## Two layers, one flavor name
 
@@ -112,7 +112,7 @@ final class AppConfig {
 void main() => bootstrap(() async => const App(), config: AppConfig.fromEnvironment());
 ```
 
-`bootstrap` registers `config` first in `setupLocator` (bloc-skill), so `createDio`, `RealtimeClient` and the crash reporter all read the same instance.
+`bootstrap` hands `config` to the DI setup first (get_it: `registerSingleton<AppConfig>(config)`; Riverpod: `ProviderScope(overrides: [appConfigProvider.overrideWithValue(config)])`), so the HTTP client, the WebSocket client and the crash reporter all read the same instance.
 
 ## Developer ergonomics
 
@@ -156,3 +156,5 @@ flutter:
 ## References
 
 - `references/native-setup.md`: Android `productFlavors` (Kotlin DSL), app name and icons per flavor, iOS/macOS build configurations, schemes and bundle ids, per-flavor Firebase files and `flutterfire configure`, signing, and CI commands.
+
+Optional, if installed: `dio-networking-skill` (uses `apiUrl`/`logHttp`), `observability-skill` (uses `sentryDsn`/`flavor`).
