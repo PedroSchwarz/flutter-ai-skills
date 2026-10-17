@@ -151,9 +151,11 @@ class UserRepository {
     try {
       return await body();
     } on ApiException catch (e) {
-      throw UserException(e.statusCode == 401 ? UserFailure.unauthorized : UserFailure.unknown, e);
-    } on SocketException catch (e) {
-      throw UserException(UserFailure.network, e);
+      throw UserException(switch (e.type) {
+        ApiErrorType.network || ApiErrorType.timeout => UserFailure.network,
+        ApiErrorType.unauthorized => UserFailure.unauthorized,
+        _ => UserFailure.unknown,
+      }, e);
     }
   }
 }

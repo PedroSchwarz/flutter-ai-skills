@@ -41,7 +41,7 @@ void main() {
 
   test('failed updateName rolls back and rethrows', () async {
     when(() => client.get('/me')).thenAnswer((_) async => _json);
-    when(() => client.patch('/me', body: any(named: 'body'))).thenThrow(const SocketException('x'));
+    when(() => client.patch('/me', body: any(named: 'body'))).thenThrow(const ApiException(ApiErrorType.network));
     await repository.refresh();
     await expectLater(
       repository.updateName('Grace'),
@@ -57,7 +57,7 @@ void main() {
     await repository.refresh();
     final update = repository.updateName('Grace');
     repository.clear(); // logout while the request is in flight
-    patch.completeError(const ApiException(500));
+    patch.completeError(const ApiException(ApiErrorType.server, statusCode: 500));
     await expectLater(update, throwsA(isA<UserException>()));
     expect(repository.currentUser, isNull);
   });

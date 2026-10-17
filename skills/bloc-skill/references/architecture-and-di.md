@@ -35,17 +35,18 @@ class TodosRepository {
       final json = await _client.get('/todos');
       return (json as List).map((e) => Todo.fromJson(e as Map<String, dynamic>)).toList();
     } on ApiException catch (e) {
-      throw TodosException(switch (e.statusCode) {
-        401 => TodosFailure.unauthorized,
-        404 => TodosFailure.notFound,
+      throw TodosException(switch (e.type) {
+        ApiErrorType.network || ApiErrorType.timeout => TodosFailure.network,
+        ApiErrorType.unauthorized => TodosFailure.unauthorized,
+        ApiErrorType.notFound => TodosFailure.notFound,
         _ => TodosFailure.unknown,
       }, e);
-    } on SocketException catch (e) {
-      throw TodosException(TodosFailure.network, e);
     }
   }
 }
 ```
+
+`ApiClient` and `ApiException(ApiErrorType)` come from `dio-networking-skill`. `ApiClient` already turns socket and timeout errors into `ApiException`, so repositories don't catch `SocketException`.
 
 The bloc stores the `TodosFailure` enum in state, and the **UI** maps it to a localized message. That keeps blocs free of Flutter and l10n, and lets tests assert on stable values.
 
@@ -77,13 +78,23 @@ final locator = GetIt.instance;
 Future<void> setupLocator({required AppConfig config}) async {
   locator
     ..registerSingleton<AppConfig>(config)
-    ..registerLazySingleton<TokenStorage>(SecureTokenStorage.new)
+    // storage + network (auth-session-skill, dio-networking-skill)
+    ..registerSingletonAsync<SecureStorage>(() async {
+      final storage = SecureStorage();
+      await storage.init(); // wipes the Keychain after a reinstall, before any token read
+      return storage;
+    })
+    ..registerLazySingleton<TokenStorage>(() => TokenStorage(locator()))
     ..registerLazySingleton<ApiClient>(
-      () => ApiClient(baseUrl: config.apiUrl, tokens: locator()),
+      () => ApiClient(createDio(
+        config: config,
+        tokens: locator(),
+        onSessionExpired: () => locator<AuthRepository>().sessionExpired(),
+      )),
       dispose: (c) => c.close(),
     )
     ..registerLazySingleton<RealtimeClient>(
-      () => RealtimeClient(uri: config.wsUri, tokenProvider: locator<TokenStorage>().read),
+      () => RealtimeClient(uri: config.wsUri, tokenProvider: locator<TokenStorage>().readAccessToken),
       dispose: (c) => c.dispose(),
     )
     // repositories
@@ -91,11 +102,16 @@ Future<void> setupLocator({required AppConfig config}) async {
       () => AuthRepository(client: locator(), tokens: locator()),
       dispose: (r) => r.dispose(),
     )
+    ..registerLazySingleton<UserRepository>(
+      () => UserRepository(client: locator()),
+      dispose: (r) => r.dispose(),
+    )
     ..registerLazySingleton<TodosRepository>(() => TodosRepository(client: locator()))
     ..registerLazySingleton<ChatRepository>(() => ChatRepository(api: locator(), realtime: locator()))
     // app-scoped blocs: singletons, closed by the locator only
     ..registerLazySingleton<AuthBloc>(
-      () => AuthBloc(authRepository: locator()),
+      () => AuthBloc(authRepository: locator(), userRepository: locator())
+        ..add(const AuthSubscriptionRequested()),
       dispose: (b) => b.close(),
     )
     ..registerLazySingleton<ThemeCubit>(ThemeCubit.new, dispose: (c) => c.close())
@@ -106,7 +122,7 @@ Future<void> setupLocator({required AppConfig config}) async {
       (roomId, _) => ChatBloc(repository: locator(), roomId: roomId),
     );
 
-  await locator.allReady();
+  await locator.allReady(); // SecureStorage.init() has finished
 }
 ```
 
@@ -115,30 +131,19 @@ Group registrations with comments as above. When the file grows, split it into o
 ## Bootstrap
 
 ```dart
-// app/bootstrap.dart
+// app/bootstrap.dart (minimal; the full version with crash reporting is in observability-skill)
 Future<void> bootstrap(Future<Widget> Function() builder, {required AppConfig config}) async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  FlutterError.onError = (details) {
-    log(details.exceptionAsString(), stackTrace: details.stack);
-    // crashReporter.recordFlutterError(details);
-  };
-  PlatformDispatcher.instance.onError = (error, stack) {
-    log('$error', stackTrace: stack);
-    // crashReporter.recordError(error, stack, fatal: true);
-    return true;
-  };
-
   Bloc.observer = const AppBlocObserver();
-  // Bloc.observer = MultiBlocObserver(observers: [AppBlocObserver(), AnalyticsBlocObserver()]);
-
   await setupLocator(config: config);
   runApp(await builder());
 }
 
-// main_development.dart / main_production.dart  (flavors)
-void main() => bootstrap(() async => const App(), config: AppConfig.development());
+// main.dart: one entrypoint for all flavors (flavors-config-skill)
+void main() => bootstrap(() async => const App(), config: AppConfig.fromEnvironment());
 ```
+
+Global error handlers (`FlutterError.onError`, `PlatformDispatcher.instance.onError`) belong to the crash reporter setup in `observability-skill`.
 
 ## BlocObserver
 
@@ -146,22 +151,25 @@ void main() => bootstrap(() async => const App(), config: AppConfig.development(
 class AppBlocObserver extends BlocObserver {
   const AppBlocObserver();
 
+  static final _log = Logger('bloc'); // package:logging
+
   @override
   void onChange(BlocBase<dynamic> bloc, Change<dynamic> change) {
     super.onChange(bloc, change);
-    if (kDebugMode) log('${bloc.runtimeType} $change');
+    _log.finer('${bloc.runtimeType}: ${change.currentState.runtimeType} -> ${change.nextState.runtimeType}');
   }
 
   @override
   void onError(BlocBase<dynamic> bloc, Object error, StackTrace stackTrace) {
-    log('${bloc.runtimeType}', error: error, stackTrace: stackTrace);
-    // crashReporter.recordError(error, stackTrace, reason: bloc.runtimeType.toString());
+    // Context only. A handler error is also rethrown to the zone, where the crash reporter
+    // records it. Reporting here as well would send every bloc crash twice.
+    _log.warning('${bloc.runtimeType} error: ${error.runtimeType}', error, stackTrace);
     super.onError(bloc, error, stackTrace);
   }
 }
 ```
 
-The observer sits in the app layer, so it may import Flutter. Use `onTransition` (Bloc only) for event-level tracing and `onDone` (bloc 9.1+) to measure handler durations. Never log PII or tokens from state.
+The observer sits in the app layer, so it may import Flutter. Use `onTransition` (Bloc only) for event-level tracing and `onDone` (bloc 9.1+) to measure handler durations. Log `runtimeType`, never full states: they can contain PII.
 
 ## Session-scoped dependencies
 
