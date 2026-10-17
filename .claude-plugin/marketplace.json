@@ -1,0 +1,13 @@
+{
+    "name": "flutter-ai-skills",
+    "owner": {
+        "name": "Pedro Schwarz"
+    },
+    "plugins": [
+        {
+            "name": "flutter-skills",
+            "source": "./",
+            "description": "My Flutter/Dart skills"
+        }
+    ]
+}
