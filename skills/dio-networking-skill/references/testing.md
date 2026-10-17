@@ -164,4 +164,4 @@ Also: POST isn't retried unless forced, 4xx isn't retried, and `maxAttempts` is 
 
 ## Repositories and blocs
 
-Repositories: mock `ApiClient` (`class _MockApiClient extends Mock implements ApiClient {}`) and throw `ApiException(ApiErrorType.network)` etc. to test the mapping to feature failures. Blocs: mock the repository as in bloc-skill. Neither should know dio exists, except a bloc test that checks `CancelToken.isCancelled`.
+Repositories: mock `ApiClient` (`class _MockApiClient extends Mock implements ApiClient {}`) and throw `ApiException(ApiErrorType.network)` etc. to test the mapping to feature failures. Blocs and notifiers: mock the repository. Neither should know dio exists, except a test that checks `CancelToken.isCancelled`.

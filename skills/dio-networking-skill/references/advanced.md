@@ -61,7 +61,20 @@ class ProductSearchBloc extends Bloc<ProductSearchEvent, ProductSearchState> {
 
 - The repository **rethrows** `ApiErrorType.cancelled` instead of mapping it to a failure, and the bloc swallows it. A cancel is never shown as an error.
 - With a debounce, the previous request is cancelled when the **debounced** event starts, not on every keystroke (verified).
-- Cubit variant: keep the same `_cancelToken` field and combine it with the generation counter from bloc-skill.
+- Cubit variant: keep the same `_cancelToken` field, and add an `int _generation` that each call increments. After the `await`, ignore the result if `_generation` changed (a newer call is running) or `isClosed`.
+- Riverpod: let the provider's lifetime cancel the request:
+
+```dart
+// dio cancellation in Riverpod
+final productRepositoryProvider = Provider<ProductRepository>((ref) => throw UnimplementedError());
+final searchProvider = FutureProvider.autoDispose.family<List<String>, String>((ref, query) async {
+  final token = CancelToken();
+  ref.onDispose(token.cancel); // query changed or screen left -> request cancelled
+  return ref.watch(productRepositoryProvider).search(query, cancelToken: token);
+});
+```
+
+  When the query changes or the screen stops listening, the autoDispose provider is disposed and the request is cancelled (verified).
 - `CancelToken` is the one dio type allowed outside `data/`. Blocs create it and pass it down. Everything else (`Dio`, `Response`, `FormData`, `DioException`) stays in `data/`.
 
 ## Uploads, downloads, idempotent POSTs
@@ -157,4 +170,4 @@ void pinCertificate(Dio dio, {required Set<String> sha256Fingerprints}) {
 - **HTTP QUERY (dio 5.11+):** `_dio.query(path, data: ...)` for safe, idempotent queries that need a body. Only use it if the server supports it.
 - **A second backend:** call `createDio` again with that backend's `baseUrl` and its own auth (or none). Give it a distinct client type (`class CmsClient { CmsClient(this._api); final ApiClient _api; }`) so DI stays type-safe, instead of a get_it `instanceName` string.
 - **Don't pre-check connectivity before requests.** Send the request and map `network`/`timeout`. A `ConnectivityCubit` is only for a UI banner.
-- **Offline-first reads** belong in the repository (drift-offline-first-skill), not in an HTTP cache interceptor.
+- **Offline-first reads** belong in the repository (a local database the repository writes server data into, e.g. drift), not in an HTTP cache interceptor.

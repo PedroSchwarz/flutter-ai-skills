@@ -5,7 +5,7 @@ description: Production HTTP layer for Flutter with dio 5.11. Use when creating 
 
 # HTTP with dio
 
-This skill builds on `bloc-skill` (concrete repositories in `data/`, a get_it `locator`) and `auth-session-skill` (`TokenStorage`, `AuthRepository`). Before writing code, read `pubspec.yaml` and any existing client. **Match the project's conventions.**
+Before writing code, read `pubspec.yaml` and any existing client. **Match the project's conventions.** The HTTP layer here doesn't depend on any state management package. Only the cancellation examples show a bloc, with a Riverpod variant next to them.
 
 ```yaml
 dependencies:
@@ -13,6 +13,18 @@ dependencies:
 ```
 
 Since 5.11, `DioExceptionType` has `transformTimeout`, so an exhaustive `switch` over the enum must handle it. Since 5.10, a cancelled request no longer stalls a `QueuedInterceptor`. Don't support older 5.x.
+
+## Fit the project first
+
+| The project has | Do this |
+|---|---|
+| An existing API client or error type | Extend it with the rules below. Don't add a second client |
+| A token store (secure storage wrapper) | Pass it to `AuthInterceptor`. It only needs `read()`, `write()` and `clear()` (see **What the interceptor needs**) |
+| No auth | Leave `AuthInterceptor` out of `createDio` |
+| `get_it` | **Wiring** below |
+| Other DI | Call `createDio(...)` once at startup, wrap it in `ApiClient`, and provide that single instance |
+| A config object for base URL and logging | Pass its values to `createDio`. Otherwise pass `baseUrl`/`logHttp` directly |
+| Repositories with feature failures (`TodosFailure`, ...) | Map `ApiException` to them as in **Repository mapping** |
 
 ## Layering
 
@@ -25,8 +37,8 @@ data/network/
   dio_factory.dart        createDio(): options, interceptor order, logging
 ```
 
-- **dio stays in `data/`.** Repositories depend on `ApiClient` and catch `ApiException`. Blocs never see `Dio`, `Response`, `FormData` or `DioException`. The one exception is `CancelToken`, which a bloc creates and passes down.
-- **Two error levels.** `ApiException(ApiErrorType)` describes the transport. Each repository maps it to its own feature failure (`TodosFailure`, `UserFailure`, as in bloc-skill), which the UI turns into localized text.
+- **dio stays in `data/`.** Repositories depend on `ApiClient` and catch `ApiException`. The presentation layer (blocs, notifiers, widgets) never sees `Dio`, `Response`, `FormData` or `DioException`. The one exception is `CancelToken`, which presentation code creates and passes down.
+- **Two error levels.** `ApiException(ApiErrorType)` describes the transport. Each repository maps it to its own feature failure (an enum such as `TodosFailure` inside a typed exception), which the UI turns into localized text.
 - **Repositories parse JSON into models** (`Todo.fromJson`). `ApiClient` returns `Object?` and stays generic.
 
 ## Rules
@@ -237,7 +249,33 @@ class AuthInterceptor extends QueuedInterceptor {
 }
 ```
 
-Adapt `_refresh` to the backend's refresh endpoint and JSON shape. `TokenStorage` and `AuthTokens` come from `auth-session-skill`.
+Adapt `_refresh` to the backend's refresh endpoint and JSON shape.
+
+### What the interceptor needs
+
+```dart
+final class AuthTokens extends Equatable {
+  const AuthTokens({required this.accessToken, required this.refreshToken});
+
+  factory AuthTokens.fromJson(Map<String, dynamic> json) => AuthTokens(
+        accessToken: json['access_token'] as String,
+        refreshToken: json['refresh_token'] as String,
+      );
+
+  final String accessToken;
+  final String refreshToken;
+
+  Map<String, dynamic> toJson() => {'access_token': accessToken, 'refresh_token': refreshToken};
+
+  @override
+  List<Object?> get props => [accessToken, refreshToken];
+
+  @override
+  String toString() => 'AuthTokens(***)'; // never log tokens
+}
+```
+
+`TokenStorage` is any class with `Future<AuthTokens?> read()`, `Future<void> write(AuthTokens)` and `Future<void> clear()`. Keep the tokens in secure storage (flutter_secure_storage), not in shared_preferences. Cache them in memory too, because every request reads them. `onSessionExpired` tells the app's auth state that the user is signed out. If `auth-session-skill` is installed, its `TokenStorage` and `AuthRepository.sessionExpired()` fit these exactly.
 
 ## RetryInterceptor
 
@@ -341,10 +379,14 @@ Dio createDio({
 }
 ```
 
-## Wiring (locator)
+`createDio` only reads `config.apiUrl` and `config.logHttp`. If the project has no config object, replace the parameter with those two values. If it has build flavors, read them from its existing config.
+
+## Wiring
+
+With get_it:
 
 ```dart
-// app/di/locator.dart (excerpt; SecureStorage/TokenStorage/AuthRepository: auth-session-skill)
+// app/di/locator.dart (excerpt)
 ..registerLazySingleton<ApiClient>(
   () => ApiClient(createDio(
     config: config,
@@ -355,6 +397,8 @@ Dio createDio({
   dispose: (c) => c.close(),
 )
 ```
+
+With other DI, it's the same idea: create the `TokenStorage` first, then `ApiClient(createDio(...))` once, and pass `onSessionExpired` as a closure that looks the auth state holder up lazily. In Riverpod, use `ref.read(authRepositoryProvider).sessionExpired` inside a `Provider<ApiClient>`, with `ref.onDispose(client.close)`.
 
 ## Repository mapping
 
@@ -398,3 +442,5 @@ Don't catch `SocketException` or `DioException` in repositories: `ApiClient` alr
 
 - `references/advanced.md`: cancellation from blocs (search, closing pages), uploads and downloads with progress, idempotency keys, field errors from 422, HTTP QUERY, certificate pinning notes, and a second backend.
 - `references/testing.md`: `FakeAdapter`, testing `ApiClient` error mapping, the refresh flow (single-flight, rejected, offline, no deadlock), retry policy, and repositories with a mocked `ApiClient`.
+
+Optional, if installed: `auth-session-skill` (secure token storage and the session), `flavors-config-skill` (`AppConfig` per build), `bloc-skill` (repositories and blocs that use this client).
