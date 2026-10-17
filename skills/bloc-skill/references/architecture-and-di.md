@@ -46,7 +46,7 @@ class TodosRepository {
 }
 ```
 
-`ApiClient` and `ApiException(ApiErrorType)` come from `dio-networking-skill`. `ApiClient` already turns socket and timeout errors into `ApiException`, so repositories don't catch `SocketException`.
+`ApiClient` is the app's HTTP wrapper. It returns decoded JSON and throws only `ApiException`, whose `type` is an `ApiErrorType` (`network`, `timeout`, `unauthorized`, `notFound`, ...). Socket and timeout errors are already mapped, so repositories don't catch `SocketException`. If the project's client differs, map its errors here the same way. `dio-networking-skill`, if installed, has a full implementation.
 
 The bloc stores the `TodosFailure` enum in state, and the **UI** maps it to a localized message. That keeps blocs free of Flutter and l10n, and lets tests assert on stable values.
 
@@ -78,7 +78,7 @@ final locator = GetIt.instance;
 Future<void> setupLocator({required AppConfig config}) async {
   locator
     ..registerSingleton<AppConfig>(config)
-    // storage + network (auth-session-skill, dio-networking-skill)
+    // storage + network (your auth and HTTP layers; see auth-session-skill / dio-networking-skill if installed)
     ..registerSingletonAsync<SecureStorage>(() async {
       final storage = SecureStorage();
       await storage.init(); // wipes the Keychain after a reinstall, before any token read
@@ -131,7 +131,7 @@ Group registrations with comments as above. When the file grows, split it into o
 ## Bootstrap
 
 ```dart
-// app/bootstrap.dart (minimal; the full version with crash reporting is in observability-skill)
+// app/bootstrap.dart (minimal; add crash reporting here, e.g. observability-skill if installed)
 Future<void> bootstrap(Future<Widget> Function() builder, {required AppConfig config}) async {
   WidgetsFlutterBinding.ensureInitialized();
   Bloc.observer = const AppBlocObserver();
@@ -139,11 +139,11 @@ Future<void> bootstrap(Future<Widget> Function() builder, {required AppConfig co
   runApp(await builder());
 }
 
-// main.dart: one entrypoint for all flavors (flavors-config-skill)
+// main.dart: one entrypoint for all flavors (AppConfig built from --dart-define values)
 void main() => bootstrap(() async => const App(), config: AppConfig.fromEnvironment());
 ```
 
-Global error handlers (`FlutterError.onError`, `PlatformDispatcher.instance.onError`) belong to the crash reporter setup in `observability-skill`.
+Global error handlers (`FlutterError.onError`, `PlatformDispatcher.instance.onError`) belong to the crash reporter setup (`observability-skill`, if installed).
 
 ## BlocObserver
 
