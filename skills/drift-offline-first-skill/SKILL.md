@@ -1,11 +1,11 @@
 ---
 name: drift-offline-first-skill
-description: Local database and offline-first data with drift 2.34 (SQLite) in Flutter. Covers tables, the database class with drift_flutter, reactive `watch()` queries feeding blocs, a store/DAO layer, offline-first repositories (local writes with pending flags and tombstones, single-flight sync, pull without clobbering unsynced edits), migrations with make-migrations, clearing data on logout, web setup, and in-memory database tests. Use when adding persistence beyond key-value prefs, caching API data for offline use, syncing local changes, writing drift tables/queries/migrations, or testing database code. Trigger on drift, moor, sqlite, sqflite, offline, cache, sync, outbox, migration, schemaVersion, watch().
+description: Local database and offline-first data with drift 2.34 (SQLite) in Flutter. Covers tables, the database class with drift_flutter, reactive `watch()` queries feeding blocs or Riverpod providers, a store/DAO layer, offline-first repositories (local writes with pending flags and tombstones, single-flight sync, pull without clobbering unsynced edits), migrations with make-migrations, clearing data on logout, web setup, and in-memory database tests. Use when adding persistence beyond key-value prefs, caching API data for offline use, syncing local changes, writing drift tables/queries/migrations, or testing database code. Trigger on drift, moor, sqlite, sqflite, offline, cache, sync, outbox, migration, schemaVersion, watch().
 ---
 
 # Offline-first with drift
 
-This skill builds on `bloc-skill` (concrete repositories, the locator, `emit.forEach`), `dio-networking-skill` (`ApiClient`, `ApiException`) and `auth-session-skill` (clearing data on logout). Read the project's existing persistence first and **match it**.
+Read the project's existing persistence first and **match it**. The database, stores and the offline-first repository don't depend on any state management package. Only the consumer at the end does, and there's a bloc version and a Riverpod version.
 
 ```yaml
 # Dart >= 3.13 / no freezed 3: latest
@@ -29,15 +29,26 @@ dev_dependencies:
 
 Move both to the latest together once the project is on freezed 4.
 
+## Fit the project first
+
+| The project has | Do this |
+|---|---|
+| `flutter_bloc` | Consume `watchTodos()` with `emit.forEach` (**With bloc/cubit**) |
+| `flutter_riverpod` | A `StreamProvider` over `watchTodos()` (**With Riverpod**) |
+| `provider` / plain widgets | `StreamProvider` from provider, or a `StreamBuilder` in the Page that owns the subscription. Never in leaf widgets |
+| An HTTP client | The repository needs `get`/`patch`/`delete` returning decoded JSON and throwing one typed error with a "connectivity" check. Adapt the `on ApiException` blocks to the project's error type |
+| `get_it` | `registerLazySingleton<AppDatabase>(AppDatabase.new, dispose: (db) => db.close())`, then stores and repositories as lazy singletons |
+| Other DI | Create **one** `AppDatabase` at startup and pass it to the stores |
+
 ## When to use a database
 
 | Data | Store |
 |---|---|
 | Settings, flags, the install marker | `SharedPreferencesAsync` |
-| Tokens, secrets | `SecureStorage` (auth-session-skill) |
-| One small object shared live in memory (the current user) | `BehaviorSubject` repository (rxdart-repository-skill), optionally cached as JSON |
+| Tokens, secrets | flutter_secure_storage |
+| One small object shared live in memory (the current user) | a repository holding it in a `BehaviorSubject` (rxdart) or similar, optionally cached as JSON |
 | Lists the user browses offline, edits that must survive restarts, anything queried/sorted/filtered | **drift** |
-| A screen's UI state across restarts (draft form, selected tab) | `HydratedCubit` (bloc-skill persistence) |
+| A screen's UI state across restarts (draft form, selected tab) | the state-management's persistence (`HydratedCubit`), or shared_preferences |
 
 ## Layering
 
@@ -49,13 +60,13 @@ data/todos/
   todos_repository.dart  offline-first: watches the store, syncs with ApiClient
 ```
 
-- **Drift row classes (`TodoRow`) never leave `data/`.** The store maps them to models (`Todo`), so blocs and widgets don't depend on the schema.
-- **One `AppDatabase` per app**, registered as a lazy singleton with `dispose: (db) => db.close()`. Opening several connections to the same file causes "database is locked" errors.
+- **Drift row classes (`TodoRow`) never leave `data/`.** The store maps them to models (`Todo`), so the presentation layer doesn't depend on the schema.
+- **One `AppDatabase` per app**, created once by the project's DI and closed when the app shuts down (`db.close()`). Opening several connections to the same file causes "database is locked" errors.
 - **Stores hold the queries; repositories hold the policy** (when to sync, who wins a conflict). Don't put `select(...)` in repositories, or HTTP in stores.
 
 ## Rules
 
-1. **The database is the source of truth for offline data.** Blocs `emit.forEach(repository.watchTodos())`. Network responses are written **into** the database, and the UI updates through the watch stream. They are never emitted directly.
+1. **The database is the source of truth for offline data.** The presentation layer watches `repository.watchTodos()`. Network responses are written **into** the database, and the UI updates through the watch stream. They are never emitted directly.
 2. **Writes are local first.** Update the row, set `pendingSync`, return, then call `sync()` without awaiting it. The UI reacts instantly, and the change survives a kill or an offline period.
 3. **Deletes are tombstones** (`deleted = true`, `pendingSync = true`) until the server confirms. Queries filter `deleted.not()`.
 4. **A pull never overwrites unsynced local edits.** `replaceFromServer` skips pending ids and removes only synced rows the server no longer has. Push before pull (`refresh()` calls `sync()` first).
@@ -65,8 +76,8 @@ data/todos/
 8. **Multi-row writes run in `transaction`/`batch`.** One transaction per server snapshot means watchers see one update, not N.
 9. **Open with `drift_flutter`'s `driftDatabase`**, in `getApplicationSupportDirectory` (not Documents, which is user-visible on iOS with file sharing). It runs SQLite on a background isolate, so queries don't jank the UI.
 10. **Every schema change bumps `schemaVersion` and adds a migration step.** Generate the schema snapshots with `make-migrations`, and commit them along with the generated migration tests (see references/migrations-and-testing.md).
-11. **Logout deletes local user data** in the session cleanup listener (auth-session-skill), e.g. `await locator<AppDatabase>().wipe()`.
-12. **Don't watch inside `build()`.** A watch stream belongs to a bloc (`emit.forEach` under `restartable()`), which cancels it on close.
+11. **Logout deletes local user data**: wherever the app reacts to the session ending, call `await database.wipe()` (see Logout).
+12. **Don't watch in leaf widgets or recreate the stream in `build()`.** The watch belongs to the screen's state holder (a bloc with `emit.forEach` under `restartable()`, or an autoDispose provider), which cancels it when the screen goes away.
 
 ## Database
 
@@ -264,10 +275,12 @@ class OfflineTodosRepository {
 }
 ```
 
-## Bloc
+The repository uses an `ApiClient` whose methods return decoded JSON and throw `ApiException`, with a `type` (`ApiErrorType.notFound`, ...) and `isConnectivity` (true for network and timeout errors). With a different client, keep the policy and swap the `on ApiException` checks for the project's equivalents.
+
+## With bloc/cubit
 
 ```dart
-// presentation/todos/bloc (excerpt; events as in bloc-skill)
+// presentation/todos/bloc (excerpt)
 enum TodosSyncStatus { idle, refreshing, offline }
 
 final class TodosState extends Equatable {
@@ -314,10 +327,34 @@ class TodosBloc extends Bloc<TodosEvent, TodosState> {
 - `loaded` distinguishes "no rows yet" (show a spinner until the first emission from disk) from "empty list" (show the empty state). The first emission arrives within milliseconds, even offline.
 - A failed refresh doesn't replace the list with an error screen. Cached data stays, and only `sync` changes (show a small "offline" banner).
 
+## With Riverpod
+
+```dart
+// drift watch -> Riverpod
+final offlineTodosRepositoryProvider =
+    Provider<OfflineTodosRepository>((ref) => throw UnimplementedError('override in main'));
+final todosProvider = StreamProvider.autoDispose<List<Todo>>(
+  (ref) => ref.watch(offlineTodosRepositoryProvider).watchTodos(),
+);
+
+class TodosView extends ConsumerWidget {
+  const TodosView({super.key});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => switch (ref.watch(todosProvider)) {
+        AsyncData(:final value) => Text('${value.length}'),
+        AsyncError() => const Text('error'),
+        _ => const CircularProgressIndicator(),
+      };
+}
+```
+
+`StreamProvider` starts as `AsyncLoading` until the first emission from disk, which is the same moment `loaded` turns true in the bloc version. Trigger `refresh()` from the Page (e.g. `ref.read(offlineTodosRepositoryProvider).refresh()` in `initState`, or a `RefreshIndicator`) and keep the sync status in a separate notifier.
+
 ## Sync triggers (app layer)
 
 ```dart
-// app/sync/sync_triggers.dart: started in the App State after login, disposed on logout
+// app/sync/sync_triggers.dart: started at the app root after login, disposed on logout
+// (locator<...>() = however the project reaches its singletons)
 final _lifecycle = AppLifecycleListener(onResume: () => unawaited(locator<OfflineTodosRepository>().sync()));
 // connectivity_plus ^7.3.2:
 final _connectivity = Connectivity().onConnectivityChanged.listen((results) {
@@ -354,3 +391,5 @@ extension WipeAll on AppDatabase {
 ## References
 
 - `references/migrations-and-testing.md`: `make-migrations` setup, writing `stepByStep` migrations, generated schema tests, in-memory database tests for stores and repositories, and the web setup (`sqlite3.wasm`, `drift_worker.js`).
+
+Optional, if installed: `dio-networking-skill` (the `ApiClient`/`ApiException` used here), `auth-session-skill` (where the logout wipe is called), `bloc-skill` (Page-owned blocs).

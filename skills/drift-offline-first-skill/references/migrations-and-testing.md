@@ -117,7 +117,7 @@ void main() {
 
 Also cover: the first watch emission comes from disk before any network call, deletes are tombstoned and then removed after confirm, `sync()` is single-flight, an empty server snapshot clears synced rows, and refresh errors map to the feature failure.
 
-Bloc tests mock the repository (`watchTodos()` returns a `StreamController` or `BehaviorSubject` stream you control), as in bloc-skill. They don't need a database.
+Bloc and notifier tests mock the repository (`watchTodos()` returns a `StreamController` or `BehaviorSubject` stream you control). They don't need a database.
 
 Host tests use the `sqlite3` package (3.x bundles SQLite through build hooks), so no system library has to be installed. CI runners need a working C toolchain or the prebuilt download that the hook performs.
 
