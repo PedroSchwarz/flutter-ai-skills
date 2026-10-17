@@ -321,7 +321,7 @@ Keep derived values (`canSubmit`, validity) as getters on the state, not separat
 
 ## Bloc-to-bloc communication
 
-**Preferred:** both blocs listen to the same repository stream.
+**Preferred:** both blocs listen to the same repository stream. For shared data with a current value (the user, settings, a cart), use a `BehaviorSubject` exposed as a `ValueStream`, as described in the `rxdart-repository-skill` skill.
 
 ```dart
 // AuthRepository exposes Stream<AuthStatus> status;
