@@ -21,26 +21,47 @@ HydratedBloc.storage = await HydratedStorage.build(
 
 ## HydratedCubit
 
+A preference with a single shape is a one-factory freezed class with `fromJson`. The cubit adds the schema version around it:
+
 ```dart
+@freezed
+abstract class ThemeState with _$ThemeState {
+  const factory ThemeState({@Default(ThemeMode.system) ThemeMode mode}) = _ThemeState;
+
+  factory ThemeState.fromJson(Map<String, dynamic> json) => _$ThemeStateFromJson(json);
+}
+
 class ThemeCubit extends HydratedCubit<ThemeState> {
-  ThemeCubit() : super(const ThemeState());
+  ThemeCubit({Storage? storage}) : super(const ThemeState(), storage: storage);
+
+  static const _version = 1;
 
   void modeChanged(ThemeMode mode) => emit(state.copyWith(mode: mode));
 
   @override
-  ThemeState? fromJson(Map<String, dynamic> json) => ThemeState.fromJson(json);
+  String get storagePrefix => 'ThemeCubit';
 
   @override
-  Map<String, dynamic>? toJson(ThemeState state) => state.toJson();
+  ThemeState? fromJson(Map<String, dynamic> json) {
+    if (json['v'] != _version) return null; // unknown or old schema: fall back to the initial state
+    try {
+      return ThemeState.fromJson(json);
+    } on Object {
+      return null; // corrupt data must never throw
+    }
+  }
+
+  @override
+  Map<String, dynamic>? toJson(ThemeState state) => {...state.toJson(), 'v': _version};
 }
 ```
 
 `ThemeMode` is a Flutter type, so this cubit lives in the app layer. For feature blocs, persist only plain-Dart values to keep `avoid_flutter_imports` satisfied.
 
 Rules:
-- `fromJson` must never throw on old or corrupt data. Return `null` to fall back to the initial state. (v10.1+ also has `onHydrationError:` → `HydrationErrorBehavior.overwrite`/`retain`.)
-- **Version your schema:** write `'v': 2` into the JSON, and in `fromJson` migrate or return `null` for unknown versions.
-- Return `null` from `toJson` for states you don't want persisted (e.g. `loading`).
+- `fromJson` must never throw on old or corrupt data. Return `null` to fall back to the initial state. The generated `fromJson` throws on a missing key or an unknown enum value, hence the `try`. (v10.1+ also has `onHydrationError:` → `HydrationErrorBehavior.overwrite`/`retain`.)
+- **Version your schema:** write `'v'` into the JSON (as above), and in `fromJson` migrate or return `null` for unknown versions.
+- Return `null` from `toJson` for variants you don't want persisted (`state is XStateLoading ? null : ...`). For a sealed state, persist only the variant that holds data, and restore into it.
 - Persist the smallest useful subset (filter + sort), not the full status/data state.
 - Multiple instances of the same type (e.g. one per room) must override `String get id => roomId;` so they don't overwrite each other.
 - Override `storagePrefix` if you rename the class, otherwise existing users lose their stored state. The default prefix is the runtime type name, which obfuscation/minification can change, so **always override `storagePrefix` with a constant in release builds.**
@@ -52,11 +73,7 @@ String get storagePrefix => 'ThemeCubit';
 
 ## Per-instance storage & testing (v11)
 
-```dart
-ThemeCubit({Storage? storage}) : super(const ThemeState(), storage: storage);
-```
-
-Prefer injecting `storage:` in tests over mutating the global `HydratedBloc.storage`.
+The optional `storage:` parameter (above) lets tests inject a mock. Prefer injecting `storage:` in tests over mutating the global `HydratedBloc.storage`.
 
 ## Logout
 

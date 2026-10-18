@@ -25,7 +25,7 @@ class _TodosPageState extends State<TodosPage> {
   @override
   void initState() {
     super.initState();
-    _bloc = locator<TodosBloc>()..add(const TodosFetchRequested());
+    _bloc = locator<TodosBloc>()..add(const TodosEvent.fetchRequested());
   }
 
   @override
@@ -35,39 +35,40 @@ class _TodosPageState extends State<TodosPage> {
   }
 
   Future<void> _onRefresh() async {
-    _bloc.add(const TodosFetchRequested());
-    await _bloc.stream.firstWhere((s) => s.status != TodosStatus.loading);
+    _bloc.add(const TodosEvent.fetchRequested());
+    await _bloc.stream.firstWhere((s) => s is! TodosStateSuccess || !s.isRefreshing);
   }
 
   @override
   Widget build(BuildContext context) {
     return BlocListener<TodosBloc, TodosState>(
       bloc: _bloc,
-      listenWhen: (prev, curr) => prev.failure != curr.failure && curr.failure != null,
+      listenWhen: (prev, curr) => curr is TodosStateSuccess && curr.failure != null,
       listener: (context, state) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(SnackBar(content: Text(state.failure!.message(context))));
+        if (state case TodosStateSuccess(:final failure?)) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(content: Text(failure.message(context))));
+        }
       },
       child: Scaffold(
         appBar: AppBar(
           title: BlocSelector<TodosBloc, TodosState, int>(
             bloc: _bloc,
-            selector: (state) => state.todos.where((t) => !t.done).length,
+            selector: (state) => state.pendingCount,
             builder: (context, pending) => TodosTitle(pendingCount: pending),
           ),
         ),
         body: BlocBuilder<TodosBloc, TodosState>(
           bloc: _bloc,
-          buildWhen: (prev, curr) => prev.status != curr.status || prev.todos != curr.todos,
-          builder: (context, state) => switch (state.status) {
-            TodosStatus.initial || TodosStatus.loading when state.todos.isEmpty =>
+          builder: (context, state) => switch (state) {
+            TodosStateInitial() || TodosStateLoading() =>
               const Center(child: CircularProgressIndicator()),
-            TodosStatus.failure when state.todos.isEmpty =>
-              ErrorView(onRetry: () => _bloc.add(const TodosFetchRequested())),
-            _ => TodosList(
-                todos: state.todos,
-                onToggled: (id) => _bloc.add(TodoToggled(id)),
+            TodosStateFailure() =>
+              ErrorView(onRetry: () => _bloc.add(const TodosEvent.fetchRequested())),
+            TodosStateSuccess(:final todos) => TodosList(
+                todos: todos,
+                onToggled: (id) => _bloc.add(TodosEvent.toggled(id)),
                 onRefresh: _onRefresh,
               ),
           },
@@ -108,7 +109,10 @@ class TodosList extends StatelessWidget {
 }
 ```
 
-`failure.message(context)` is a UI-layer extension on the failure enum that returns localized text. The bloc never sees strings.
+- `failure.message(context)` is a UI-layer extension on the failure enum that returns localized text. The bloc never sees strings.
+- The body `switch`es over the state's variants, so adding a variant breaks the build until this Page handles it.
+- `_onRefresh` waits for the first state that isn't a refresh in progress. The refresh always emits `isRefreshing: true` first, so the wait ends even when the data comes back unchanged.
+- The listener uses `if (state case TodosStateSuccess(:final failure?))` to narrow and unwrap the failure in one step.
 
 ### Cubit variant of the Page
 
@@ -134,27 +138,30 @@ class _TodosPageState extends State<TodosPage> {
   Widget build(BuildContext context) {
     return BlocListener<TodosCubit, TodosState>(
       bloc: _cubit,
-      listenWhen: (prev, curr) => prev.failure != curr.failure && curr.failure != null,
-      listener: (context, state) => ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(state.failure!.message(context)))),
+      listenWhen: (prev, curr) => curr is TodosStateSuccess && curr.failure != null,
+      listener: (context, state) {
+        if (state case TodosStateSuccess(:final failure?)) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(SnackBar(content: Text(failure.message(context))));
+        }
+      },
       child: Scaffold(
         appBar: AppBar(
           title: BlocSelector<TodosCubit, TodosState, int>(
             bloc: _cubit,
-            selector: (state) => state.todos.where((t) => !t.done).length,
+            selector: (state) => state.pendingCount,
             builder: (context, pending) => TodosTitle(pendingCount: pending),
           ),
         ),
         body: BlocBuilder<TodosCubit, TodosState>(
           bloc: _cubit,
-          buildWhen: (prev, curr) => prev.status != curr.status || prev.todos != curr.todos,
-          builder: (context, state) => switch (state.status) {
-            TodosStatus.initial || TodosStatus.loading when state.todos.isEmpty =>
+          builder: (context, state) => switch (state) {
+            TodosStateInitial() || TodosStateLoading() =>
               const Center(child: CircularProgressIndicator()),
-            TodosStatus.failure when state.todos.isEmpty => ErrorView(onRetry: _cubit.load),
-            _ => TodosList(
-                todos: state.todos,
+            TodosStateFailure() => ErrorView(onRetry: _cubit.load),
+            TodosStateSuccess(:final todos) => TodosList(
+                todos: todos,
                 onToggled: _cubit.toggle,
                 onRefresh: _cubit.load, // the Future completes when loading is done
               ),
@@ -171,9 +178,9 @@ The child widgets (`TodosList`, `ErrorView`, `TodosTitle`) are identical in both
 ### Rules
 
 - **Close only what you created.** The Page closes its bloc in `dispose`, so that bloc **must** be registered as a factory (`registerFactory` / `registerFactoryParam`). Never `close()` an app-scoped singleton bloc (see Scoping).
-- **Rebuild narrowly from the Page.** `build()` of the Page runs rarely. Wrap each section that depends on state in its own `BlocSelector`/`BlocBuilder` (with `buildWhen`), as with the title and body above. Don't wrap the whole `Scaffold` in a single `BlocBuilder`.
+- **Rebuild narrowly from the Page.** `build()` of the Page runs rarely. Wrap each section that depends on state in its own `BlocSelector`/`BlocBuilder`, as with the title and body above. Don't wrap the whole `Scaffold` in a single `BlocBuilder`. Add `buildWhen` when a variant carries fields the section doesn't render (the body above ignores `isRefreshing` and `failure`, but rebuilding a list for them is cheap).
 - **Pass the minimum data down.** Pass `List<Todo>` or `int pendingCount`, not the whole `TodosState`, so widgets stay decoupled from the bloc's state shape and can be `const`.
-- **Map callbacks to events in the Page:** `onToggled: (id) => _bloc.add(TodoToggled(id))`. Widgets name callbacks after the user action (`onToggled`, `onSubmitted`), not after events.
+- **Map callbacks to events in the Page:** `onToggled: (id) => _bloc.add(TodosEvent.toggled(id))`. Widgets name callbacks after the user action (`onToggled`, `onSubmitted`), not after events.
 - **Callback drilling is a smell, not a reason to pass the bloc.** If a callback goes through more than ~2 widget levels, flatten the tree (compose sections in the Page) or split the screen into sub-pages, each owning its own bloc.
 - Side effects (snackbars, dialogs, navigation) go in the Page's `BlocListener` with `listenWhen`.
 
@@ -211,7 +218,7 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void initState() {
     super.initState();
-    _bloc = locator<ChatBloc>(param1: widget.roomId)..add(const ChatStarted());
+    _bloc = locator<ChatBloc>(param1: widget.roomId)..add(const ChatEvent.started());
   }
 
   @override
@@ -248,7 +255,7 @@ Future<void> _openEditor(Todo todo) async {
     context: context,
     builder: (_) => TodoEditorSheet(initialTitle: todo.title),
   );
-  if (title != null) _bloc.add(TodoRenamed(todo.id, title));
+  if (title != null) _bloc.add(TodosEvent.renamed(todo.id, title));
 }
 ```
 
@@ -288,7 +295,7 @@ class _AppState extends State<App> {
     return BlocListener<AuthBloc, AuthState>(
       bloc: _authBloc,
       listener: (context, state) => switch (state) {
-        Authenticated() => locator<RealtimeClient>().connect(),
+        AuthStateAuthenticated() => locator<RealtimeClient>().connect(),
         _ => locator<RealtimeClient>().disconnect(),
       },
       child: BlocSelector<ThemeCubit, ThemeState, ThemeMode>(
@@ -342,9 +349,9 @@ GoRouter createRouter(AuthBloc authBloc) => GoRouter(
   redirect: (context, state) {
     final location = state.matchedLocation;
     return switch (authBloc.state) {
-      AuthUnknown() => location == SplashPage.routePath ? null : SplashPage.routePath,
-      Unauthenticated() => location == LoginPage.routePath ? null : LoginPage.routePath,
-      Authenticated() =>
+      AuthStateUnknown() => location == SplashPage.routePath ? null : SplashPage.routePath,
+      AuthStateUnauthenticated() => location == LoginPage.routePath ? null : LoginPage.routePath,
+      AuthStateAuthenticated() =>
         location == LoginPage.routePath || location == SplashPage.routePath ? HomePage.routePath : null,
     };
   },
@@ -359,17 +366,18 @@ Create the router **once** (as `late final` in the app's `State`, as above). Rec
 ```dart
 BlocListener<CheckoutBloc, CheckoutState>(
   bloc: _bloc,
-  listenWhen: (p, c) => p.status != c.status && c.status == CheckoutStatus.success,
-  listener: (context, state) => context.goNamed(
-    OrderPage.routeName,
-    pathParameters: {'orderId': state.orderId!},
-  ),
+  listenWhen: (previous, current) => current is CheckoutStateSuccess,
+  listener: (context, state) {
+    if (state case CheckoutStateSuccess(:final orderId)) {
+      context.goNamed(OrderPage.routeName, pathParameters: {'orderId': orderId});
+    }
+  },
   child: ...,
 )
 ```
 
 ## Loading/overlay patterns
 
-- Don't put `isLoading` booleans in many places. Derive them from `status`.
-- For a blocking overlay during submit, have a `BlocSelector(bloc: _bloc, selector: (s) => s.status == FormStatus.submitting, ...)` in the Page pass `isSubmitting` to the form widget, which wraps itself in an `AbsorbPointer` + progress indicator.
-- For pull-to-refresh, the Page passes an `AsyncCallback` that awaits the next non-loading state (`_onRefresh` above).
+- Don't scatter `isLoading` booleans. Derive them from the variant (`state is TodosStateLoading`) or from a flag on the variant that keeps data on screen (`isRefreshing`, `isLoadingMore`).
+- For a blocking overlay during submit, have a `BlocSelector(bloc: _cubit, selector: (s) => s.status is LoginStatusSubmitting, ...)` in the Page pass `isSubmitting` to the form widget, which wraps itself in an `AbsorbPointer` + progress indicator.
+- For pull-to-refresh, the Page passes an `AsyncCallback` that completes when the refresh ends (`_onRefresh` above, or a cubit method's own `Future`).

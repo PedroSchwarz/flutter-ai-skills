@@ -111,7 +111,7 @@ Future<void> setupLocator({required AppConfig config}) async {
     // app-scoped blocs: singletons, closed by the locator only
     ..registerLazySingleton<AuthBloc>(
       () => AuthBloc(authRepository: locator(), userRepository: locator())
-        ..add(const AuthSubscriptionRequested()),
+        ..add(const AuthEvent.subscriptionRequested()),
       dispose: (b) => b.close(),
     )
     ..registerLazySingleton<ThemeCubit>(ThemeCubit.new, dispose: (c) => c.close())

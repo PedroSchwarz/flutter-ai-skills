@@ -14,14 +14,14 @@ class _MockTodosRepository extends Mock implements TodosRepository {}
 
 void main() {
   late TodosRepository repository;
-  const todos = [Todo(id: '1', title: 'a', done: false)];
+  const todos = [Todo(id: '1', title: 'a')];
 
   setUp(() => repository = _MockTodosRepository());
 
   TodosBloc buildBloc() => TodosBloc(repository: repository);
 
   test('initial state', () {
-    expect(buildBloc().state, const TodosState());
+    expect(buildBloc().state, const TodosState.initial());
   });
 
   group('TodosFetchRequested', () {
@@ -29,10 +29,10 @@ void main() {
       'emits [loading, success] when fetch succeeds',
       setUp: () => when(() => repository.fetchTodos()).thenAnswer((_) async => todos),
       build: buildBloc,
-      act: (bloc) => bloc.add(const TodosFetchRequested()),
+      act: (bloc) => bloc.add(const TodosEvent.fetchRequested()),
       expect: () => const [
-        TodosState(status: TodosStatus.loading),
-        TodosState(status: TodosStatus.success, todos: todos),
+        TodosState.loading(),
+        TodosState.success(todos: todos),
       ],
       verify: (_) => verify(() => repository.fetchTodos()).called(1),
     );
@@ -42,10 +42,24 @@ void main() {
       setUp: () => when(() => repository.fetchTodos())
           .thenThrow(const TodosException(TodosFailure.network)),
       build: buildBloc,
-      act: (bloc) => bloc.add(const TodosFetchRequested()),
+      act: (bloc) => bloc.add(const TodosEvent.fetchRequested()),
       expect: () => const [
-        TodosState(status: TodosStatus.loading),
-        TodosState(status: TodosStatus.failure, failure: TodosFailure.network),
+        TodosState.loading(),
+        TodosState.failure(TodosFailure.network),
+      ],
+      errors: () => [isA<TodosException>()],
+    );
+
+    blocTest<TodosBloc, TodosState>(
+      'keeps the list visible when a refresh fails',
+      setUp: () => when(() => repository.fetchTodos())
+          .thenThrow(const TodosException(TodosFailure.network)),
+      build: buildBloc,
+      seed: () => const TodosState.success(todos: todos),
+      act: (bloc) => bloc.add(const TodosEvent.fetchRequested()),
+      expect: () => const [
+        TodosState.success(todos: todos, isRefreshing: true),
+        TodosState.success(todos: todos, failure: TodosFailure.network),
       ],
       errors: () => [isA<TodosException>()],
     );
@@ -59,12 +73,12 @@ void main() {
       ),
       build: buildBloc,
       act: (bloc) => bloc
-        ..add(const TodosFetchRequested())
-        ..add(const TodosFetchRequested()),
+        ..add(const TodosEvent.fetchRequested())
+        ..add(const TodosEvent.fetchRequested()),
       wait: const Duration(milliseconds: 20),
       expect: () => const [
-        TodosState(status: TodosStatus.loading),
-        TodosState(status: TodosStatus.success, todos: todos),
+        TodosState.loading(),
+        TodosState.success(todos: todos),
       ],
       verify: (_) => verify(() => repository.fetchTodos()).called(1),
     );
@@ -76,14 +90,27 @@ void main() {
       setUp: () => when(() => repository.toggle(any()))
           .thenThrow(const TodosException(TodosFailure.network)),
       build: buildBloc,
-      seed: () => const TodosState(status: TodosStatus.success, todos: todos),
-      act: (bloc) => bloc.add(const TodoToggled('1')),
+      seed: () => const TodosState.success(todos: todos),
+      act: (bloc) => bloc.add(const TodosEvent.toggled('1')),
       expect: () => [
-        TodosState(status: TodosStatus.success, todos: [todos.first.copyWith(done: true)]),
-        const TodosState(status: TodosStatus.success, todos: todos, failure: TodosFailure.network),
+        TodosState.success(todos: [todos.first.copyWith(done: true)]),
+        const TodosState.success(todos: todos, failure: TodosFailure.network),
       ],
       errors: () => [isA<TodosException>()],
     );
+
+    blocTest<TodosBloc, TodosState>(
+      'is ignored before the list has loaded',
+      build: buildBloc,
+      act: (bloc) => bloc.add(const TodosEvent.toggled('1')),
+      expect: () => const <TodosState>[],
+      verify: (_) => verifyNever(() => repository.toggle(any())),
+    );
+  });
+
+  test('pendingCount', () {
+    expect(const TodosState.loading().pendingCount, 0);
+    expect(const TodosState.success(todos: [...todos, Todo(id: '2', title: 'b', done: true)]).pendingCount, 1);
   });
 }
 ```
@@ -93,7 +120,7 @@ Key `blocTest` parameters:
 - `act`: dispatch events / call methods.
 - `wait`: let time pass before the bloc is closed, for debounce/throttle or delayed mocks (`wait: const Duration(milliseconds: 300)`). Without it, the bloc closes right after `act`, and in-flight handlers are cancelled before they emit.
 - `skip`: ignore the first N emitted states.
-- `expect`: exact list of states. Use matchers (`isA<Authenticated>()`, `predicate`) when values aren't stable (timestamps, generated ids).
+- `expect`: exact list of states. freezed states compare by value, so `const TodosState.success(todos: todos)` matches. Use matchers (`isA<TodosStateSuccess>().having(...)`, `predicate`) when values aren't stable (timestamps, generated ids).
 - `errors`: errors passed to `addError`/`onError`.
 - `verify`: interaction assertions.
 - `tearDown`: cleanup.
@@ -108,13 +135,13 @@ blocTest<SearchBloc, SearchState>(
   setUp: () => when(() => repo.search('abc')).thenAnswer((_) async => results),
   build: () => SearchBloc(repository: repo),
   act: (bloc) => bloc
-    ..add(const SearchQueryChanged('a'))
-    ..add(const SearchQueryChanged('ab'))
-    ..add(const SearchQueryChanged('abc')),
+    ..add(const SearchEvent.queryChanged('a'))
+    ..add(const SearchEvent.queryChanged('ab'))
+    ..add(const SearchEvent.queryChanged('abc')),
   wait: const Duration(milliseconds: 300),
   expect: () => [
-    const SearchState(status: SearchStatus.loading, query: 'abc'),
-    SearchState(status: SearchStatus.success, query: 'abc', results: results),
+    const SearchState.loading(query: 'abc'),
+    SearchState.success(query: 'abc', results: results),
   ],
   verify: (_) {
     verify(() => repo.search('abc')).called(1);
@@ -143,7 +170,7 @@ blocTest<ChatBloc, ChatState>(
   'appends live messages and dedupes the echo of a pending message',
   build: () => ChatBloc(repository: repo, roomId: 'r1'),
   act: (bloc) async {
-    bloc.add(const ChatStarted());
+    bloc.add(const ChatEvent.started());
     await Future<void>.delayed(Duration.zero); // let the subscription start
     messages
       ..add(msgA)
@@ -151,8 +178,8 @@ blocTest<ChatBloc, ChatState>(
   },
   skip: 2, // loading, success(history)
   expect: () => [
-    isA<ChatState>().having((s) => s.messages, 'messages', [msgA]),
-    isA<ChatState>().having((s) => s.messages.single.text, 'text', 'edited'),
+    isA<ChatStateSuccess>().having((s) => s.messages, 'messages', [msgA]),
+    isA<ChatStateSuccess>().having((s) => s.messages.single.text, 'text', 'edited'),
   ],
 );
 ```
@@ -173,8 +200,8 @@ group('TodosCubit', () {
     build: buildCubit,
     act: (cubit) => cubit.load(),
     expect: () => const [
-      TodosState(status: TodosStatus.loading),
-      TodosState(status: TodosStatus.success, todos: todos),
+      TodosState.loading(),
+      TodosState.success(todos: todos),
     ],
   );
 
@@ -184,8 +211,21 @@ group('TodosCubit', () {
     build: buildCubit,
     act: (cubit) => Future.wait([cubit.load(), cubit.load()]),
     expect: () => const [
-      TodosState(status: TodosStatus.loading),
-      TodosState(status: TodosStatus.success, todos: todos),
+      TodosState.loading(),
+      TodosState.success(todos: todos),
+    ],
+    verify: (_) => verify(() => repository.fetchTodos()).called(1),
+  );
+
+  blocTest<TodosCubit, TodosState>(
+    'refresh keeps the list and ignores calls while refreshing',
+    setUp: () => when(() => repository.fetchTodos()).thenAnswer((_) async => todos),
+    build: buildCubit,
+    seed: () => const TodosState.success(todos: []),
+    act: (cubit) => Future.wait([cubit.load(), cubit.load()]),
+    expect: () => const [
+      TodosState.success(todos: [], isRefreshing: true),
+      TodosState.success(todos: todos),
     ],
     verify: (_) => verify(() => repository.fetchTodos()).called(1),
   );
@@ -195,11 +235,11 @@ group('TodosCubit', () {
     setUp: () => when(() => repository.toggle(any()))
         .thenThrow(const TodosException(TodosFailure.network)),
     build: buildCubit,
-    seed: () => const TodosState(status: TodosStatus.success, todos: todos),
+    seed: () => const TodosState.success(todos: todos),
     act: (cubit) => cubit.toggle('1'),
     expect: () => [
-      TodosState(status: TodosStatus.success, todos: [todos.first.copyWith(done: true)]),
-      const TodosState(status: TodosStatus.success, todos: todos, failure: TodosFailure.network),
+      TodosState.success(todos: [todos.first.copyWith(done: true)]),
+      const TodosState.success(todos: todos, failure: TodosFailure.network),
     ],
     errors: () => [isA<TodosException>()],
   );
@@ -230,7 +270,7 @@ setUp(() {
 });
 
 testWidgets('loads on init', (tester) async {
-  when(() => cubit.state).thenReturn(const TodosState());
+  when(() => cubit.state).thenReturn(const TodosState.initial());
   await tester.pumpWidget(const MaterialApp(home: TodosPage()));
   verify(() => cubit.load()).called(1);
 });
@@ -252,7 +292,7 @@ testWidgets('TodosList calls onToggled with the todo id', (tester) async {
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(
       body: TodosList(
-        todos: const [Todo(id: '1', title: 'Buy milk', done: false)],
+        todos: const [Todo(id: '1', title: 'Buy milk')],
         onToggled: (id) => toggled = id,
         onRefresh: () async {},
       ),
@@ -285,44 +325,44 @@ void main() {
 
   Widget subject() => const MaterialApp(home: TodosPage());
 
-  testWidgets('dispatches TodosFetchRequested on init', (tester) async {
-    when(() => bloc.state).thenReturn(const TodosState());
+  testWidgets('dispatches fetchRequested on init', (tester) async {
+    when(() => bloc.state).thenReturn(const TodosState.initial());
     await tester.pumpWidget(subject());
-    verify(() => bloc.add(const TodosFetchRequested())).called(1);
+    verify(() => bloc.add(const TodosEvent.fetchRequested())).called(1);
   });
 
   testWidgets('closes its bloc when disposed', (tester) async {
-    when(() => bloc.state).thenReturn(const TodosState());
+    when(() => bloc.state).thenReturn(const TodosState.initial());
     await tester.pumpWidget(subject());
     await tester.pumpWidget(const SizedBox());
     verify(() => bloc.close()).called(1);
   });
 
   testWidgets('shows a spinner while loading', (tester) async {
-    when(() => bloc.state).thenReturn(const TodosState(status: TodosStatus.loading));
+    when(() => bloc.state).thenReturn(const TodosState.loading());
     await tester.pumpWidget(subject());
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 
-  testWidgets('shows a snackbar when a failure is emitted', (tester) async {
+  testWidgets('shows a snackbar when a refresh fails', (tester) async {
     whenListen(
       bloc,
       Stream.fromIterable(const [
-        TodosState(status: TodosStatus.failure, failure: TodosFailure.network),
+        TodosState.success(todos: [], failure: TodosFailure.network),
       ]),
-      initialState: const TodosState(),
+      initialState: const TodosState.success(todos: []),
     );
     await tester.pumpWidget(subject());
     await tester.pump();
     expect(find.byType(SnackBar), findsOneWidget);
   });
 
-  testWidgets('maps the retry callback to TodosFetchRequested', (tester) async {
-    when(() => bloc.state).thenReturn(const TodosState(status: TodosStatus.failure));
+  testWidgets('maps the retry callback to fetchRequested', (tester) async {
+    when(() => bloc.state).thenReturn(const TodosState.failure(TodosFailure.network));
     await tester.pumpWidget(subject());
-    verify(() => bloc.add(const TodosFetchRequested())).called(1); // from initState
+    verify(() => bloc.add(const TodosEvent.fetchRequested())).called(1); // from initState
     await tester.tap(find.text('Retry'));
-    verify(() => bloc.add(const TodosFetchRequested())).called(1); // from the tap
+    verify(() => bloc.add(const TodosEvent.fetchRequested())).called(1); // from the tap
   });
 }
 ```
@@ -366,13 +406,18 @@ test('round-trips through JSON', () {
   expect(cubit.fromJson(cubit.toJson(state)!), state);
 });
 
+test('falls back to the initial state for old or corrupt JSON', () {
+  final cubit = ThemeCubit(storage: storage);
+  expect(cubit.fromJson({'mode': 'dark'}), isNull); // no version
+  expect(cubit.fromJson({'mode': 'neon', 'v': 1}), isNull); // unknown enum value
+});
+
 test('restores from storage', () {
   when(() => storage.read(any())).thenReturn({'mode': 'dark', 'v': 1});
   expect(ThemeCubit(storage: storage).state.mode, ThemeMode.dark);
 });
 ```
 
-Also test that `fromJson` returns `null` (not throws) for malformed or old-version JSON.
 
 ## What to cover per bloc
 
@@ -380,6 +425,6 @@ Also test that `fromJson` returns `null` (not throws) for malformed or old-versi
 2. Each event/method: happy path, each failure type, edge cases (empty, reached max, already loading).
 3. Concurrency behavior you rely on (dropped, restarted, ordered).
 4. Stream subscriptions: data, error, and cancellation on close.
-5. State `copyWith`/equality (quick unit tests on the state class when it has logic).
+5. Getters on the state (`pendingCount`, `canSubmit`, `hasReachedMax`). freezed already covers `==`/`copyWith`, so don't test those.
 
 Run with `flutter test --coverage`. Aim for full coverage on `bloc/` folders. They're pure Dart and cheap to test.

@@ -208,7 +208,7 @@ Register `RealtimeClient` as a lazy singleton with `dispose:`. Connect and disco
 BlocListener<AuthBloc, AuthState>(
   bloc: _authBloc, // locator<AuthBloc>(), app-scoped
   listener: (context, state) => switch (state) {
-    Authenticated() => locator<RealtimeClient>().connect(),
+    AuthStateAuthenticated() => locator<RealtimeClient>().connect(),
     _ => locator<RealtimeClient>().disconnect(),
   },
   child: ...,
@@ -222,7 +222,7 @@ Optionally pause when the app is backgrounded, which saves battery and avoids OS
 late final AppLifecycleListener _lifecycle = AppLifecycleListener(
   onHide: () => locator<RealtimeClient>().disconnect(),
   onShow: () {
-    if (_authBloc.state is Authenticated) locator<RealtimeClient>().connect();
+    if (_authBloc.state is AuthStateAuthenticated) locator<RealtimeClient>().connect();
   },
 );
 ```
@@ -262,12 +262,48 @@ class ChatRepository {
 
 ## Chat bloc
 
+The message model, events and state (one `chat_bloc.freezed.dart` part, as in the bloc skill):
+
+```dart
+@freezed
+abstract class ChatMessage with _$ChatMessage {
+  const factory ChatMessage({
+    String? id, // null until the server confirms it
+    required String clientId,
+    required String text,
+    @Default(false) bool failed,
+  }) = _ChatMessage;
+
+  factory ChatMessage.pending({required String clientId, required String text}) =>
+      ChatMessage(clientId: clientId, text: text);
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => _$ChatMessageFromJson(json);
+}
+
+@freezed
+sealed class ChatEvent with _$ChatEvent {
+  const factory ChatEvent.started() = ChatStarted;
+  const factory ChatEvent.messageSent({required String clientId, required String text}) = ChatMessageSent;
+}
+
+@freezed
+sealed class ChatState with _$ChatState {
+  // `connection` is on every variant, so it's readable and copyWith-able on ChatState itself.
+  const factory ChatState.loading({required ConnectionStatus connection}) = ChatStateLoading;
+  const factory ChatState.success({
+    required ConnectionStatus connection,
+    required List<ChatMessage> messages,
+  }) = ChatStateSuccess;
+  const factory ChatState.failure({required ConnectionStatus connection}) = ChatStateFailure;
+}
+```
+
 ```dart
 class ChatBloc extends Bloc<ChatEvent, ChatState> {
   ChatBloc({required ChatRepository repository, required String roomId})
       : _repository = repository,
         _roomId = roomId,
-        super(ChatState(connection: repository.currentConnectionStatus)) {
+        super(ChatState.loading(connection: repository.currentConnectionStatus)) {
     on<ChatStarted>(_onStarted, transformer: restartable());
     on<ChatMessageSent>(_onMessageSent, transformer: sequential());
   }
@@ -276,19 +312,20 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   final String _roomId;
 
   Future<void> _onStarted(ChatStarted event, Emitter<ChatState> emit) async {
-    emit(state.copyWith(status: ChatStatus.loading));
+    emit(ChatState.loading(connection: state.connection));
     try {
       final history = await _repository.fetchHistory(_roomId);
-      emit(state.copyWith(status: ChatStatus.success, messages: history));
+      emit(ChatState.success(connection: state.connection, messages: history));
     } on ChatException catch (e, st) {
       addError(e, st);
-      emit(state.copyWith(status: ChatStatus.failure));
+      emit(ChatState.failure(connection: state.connection));
+      return; // the retry button dispatches ChatStarted again
     }
 
     await Future.wait([
       emit.forEach<ChatMessage>(
         _repository.watchMessages(_roomId),
-        onData: (m) => state.copyWith(messages: _upsert(state.messages, m)),
+        onData: (m) => _withMessage(state, m),
         onError: (e, st) {
           addError(e, st);
           return state;
@@ -302,15 +339,21 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   Future<void> _onMessageSent(ChatMessageSent event, Emitter<ChatState> emit) async {
+    if (state is! ChatStateSuccess) return;
     final pending = ChatMessage.pending(clientId: event.clientId, text: event.text);
-    emit(state.copyWith(messages: _upsert(state.messages, pending)));
+    emit(_withMessage(state, pending));
     try {
       await _repository.send(_roomId, event.clientId, event.text);
     } on Object catch (e, st) {
       addError(e, st);
-      emit(state.copyWith(messages: _upsert(state.messages, pending.copyWith(failed: true))));
+      emit(_withMessage(state, pending.copyWith(failed: true)));
     }
   }
+
+  static ChatState _withMessage(ChatState state, ChatMessage m) => switch (state) {
+        final ChatStateSuccess s => s.copyWith(messages: _upsert(s.messages, m)),
+        _ => state,
+      };
 
   /// Dedupe by server id or client id: history and live updates overlap,
   /// and the server echoes our own messages back with the same clientId.
@@ -326,7 +369,9 @@ Why it's built this way:
 - `restartable()` on `ChatStarted` means dispatching it again (pull-to-refresh, resume after background) cancels the old subscriptions and starts fresh. Leaving the page disposes `ChatPage`, which closes the bloc, which cancels the `forEach` and unsubscribes the topic through `onCancel`.
 - Sends are `sequential()` so messages keep their order.
 - Optimistic `pending` messages get reconciled when the server echo arrives with the same `clientId`.
-- `ChatState.connection` drives an "offline / reconnecting…" banner. The `ChatPage` wraps the banner slot in `BlocSelector<ChatBloc, ChatState, ConnectionStatus>(bloc: _bloc, selector: (s) => s.connection, ...)` and passes the status to a plain `ConnectionBanner(status: ...)` widget.
+- If the history fails, the handler stops at `failure` without subscribing. The Page's retry dispatches `ChatEvent.started()` again, and `restartable()` makes that safe.
+- Messages only exist on `ChatStateSuccess`, so `_withMessage` ignores live messages and sends in any other variant.
+- `connection` is declared on every variant, so `state.connection` and `state.copyWith(connection: c)` work without narrowing. It drives an "offline / reconnecting…" banner. The `ChatPage` wraps the banner slot in `BlocSelector<ChatBloc, ChatState, ConnectionStatus>(bloc: _bloc, selector: (s) => s.connection, ...)` and passes the status to a plain `ConnectionBanner(status: ...)` widget.
 
 ## Chat cubit (variant)
 
@@ -337,7 +382,7 @@ class ChatCubit extends Cubit<ChatState> {
   ChatCubit({required ChatRepository repository, required String roomId})
       : _repository = repository,
         _roomId = roomId,
-        super(ChatState(connection: repository.currentConnectionStatus));
+        super(ChatState.loading(connection: repository.currentConnectionStatus));
 
   final ChatRepository _repository;
   final String _roomId;
@@ -350,19 +395,20 @@ class ChatCubit extends Cubit<ChatState> {
   Future<void> start() async {
     final generation = ++_generation;
     await _cancelSubscriptions();
-    emit(state.copyWith(status: ChatStatus.loading));
+    emit(ChatState.loading(connection: state.connection));
     try {
       final history = await _repository.fetchHistory(_roomId);
       if (isClosed || generation != _generation) return;
-      emit(state.copyWith(status: ChatStatus.success, messages: history));
+      emit(ChatState.success(connection: state.connection, messages: history));
     } on ChatException catch (e, st) {
       addError(e, st);
       if (isClosed || generation != _generation) return;
-      emit(state.copyWith(status: ChatStatus.failure));
+      emit(ChatState.failure(connection: state.connection));
+      return;
     }
 
     _messagesSubscription = _repository.watchMessages(_roomId).listen(
-      (m) => emit(state.copyWith(messages: _upsert(state.messages, m))),
+      (m) => emit(_withMessage(state, m)),
       onError: addError,
     );
     _connectionSubscription = _repository.connectionStatus.listen(
@@ -371,14 +417,15 @@ class ChatCubit extends Cubit<ChatState> {
   }
 
   Future<void> send(String clientId, String text) async {
+    if (state is! ChatStateSuccess) return;
     final pending = ChatMessage.pending(clientId: clientId, text: text);
-    emit(state.copyWith(messages: _upsert(state.messages, pending)));
+    emit(_withMessage(state, pending));
     try {
       await _repository.send(_roomId, clientId, text);
     } on Object catch (e, st) {
       addError(e, st);
       if (isClosed) return;
-      emit(state.copyWith(messages: _upsert(state.messages, pending.copyWith(failed: true))));
+      emit(_withMessage(state, pending.copyWith(failed: true)));
     }
   }
 
@@ -395,7 +442,12 @@ class ChatCubit extends Cubit<ChatState> {
     return super.close();
   }
 
-  static List<ChatMessage> _upsert(List<ChatMessage> list, ChatMessage m) { ... } // same as ChatBloc
+  static ChatState _withMessage(ChatState state, ChatMessage m) => switch (state) {
+        final ChatStateSuccess s => s.copyWith(messages: _upsert(s.messages, m)),
+        _ => state,
+      };
+
+  // _withMessage and _upsert: same as ChatBloc
 }
 ```
 
