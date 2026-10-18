@@ -1,6 +1,6 @@
 ---
 name: collection-skill
-description: Idiomatic collection handling in Dart/Flutter with package:collection 1.19 plus Dart 3 core (records, `indexed`, `nonNulls`, `firstOrNull`). Use when looking up, sorting, grouping, deduplicating, chunking, merging or aggregating lists/maps/sets; when comparing collections for equality (ListEquality, DeepCollectionEquality, Equatable/freezed list fields, hashCode); when updating immutable lists in bloc state (upsert by id, pagination merge, sections by day); or when you need a priority queue, case-insensitive map, or custom-equality set. Trigger on firstWhereOrNull, sortedBy, groupListsBy, groupBy, lastBy, mapIndexed, slices, sum, maxBy, ListEquality, DeepCollectionEquality, HeapPriorityQueue, `orElse: () => null`, or "list/collection utilities" in a Dart project.
+description: Idiomatic collection handling in Dart/Flutter with package:collection 1.19 plus Dart 3 core (records, `indexed`, `nonNulls`, `firstOrNull`). Use when looking up, sorting, grouping, deduplicating, chunking, merging or aggregating lists/maps/sets; when comparing collections for equality (ListEquality, DeepCollectionEquality, freezed list fields, hashCode); when updating immutable lists in bloc state (upsert by id, pagination merge, sections by day); or when you need a priority queue, case-insensitive map, or custom-equality set. Trigger on firstWhereOrNull, sortedBy, groupListsBy, groupBy, lastBy, mapIndexed, slices, sum, maxBy, ListEquality, DeepCollectionEquality, HeapPriorityQueue, `orElse: () => null`, or "list/collection utilities" in a Dart project.
 ---
 
 # Collections in Dart with package:collection
@@ -52,7 +52,7 @@ dependencies:
 5. **`sortedBy` needs a non-null `Comparable` key.** For nullable or custom keys, use `sortedByCompare(key, comparator)`. For user-visible strings, use `compareAsciiLowerCase` or `compareNatural` (`file2` < `file10`). For combined orders, use `cmp.then(other)`, `cmp.inverse` and `compareFn.compareBy(key)`.
 6. **Build an index for repeated lookups.** `firstWhereOrNull` inside a loop is O(n²). Build `final byId = {for (final x in xs) x.id: x};` (or `xs.lastBy((x) => x.id)`) once, then look up in O(1).
 7. **Collection fields need deep equality.** `[1] == [1]` is `false` in Dart.
-   - Equatable and freezed already compare list, map and set fields deeply.
+   - freezed already compares list, map and set fields deeply (and hashes them consistently).
    - A hand-written `==` must use `ListEquality`/`DeepCollectionEquality` for both `==` **and** `hashCode`.
 
    See `references/equality.md`.
@@ -128,5 +128,5 @@ Put these transformations in the **state holder (bloc, cubit, notifier) or repos
 
 ## References
 
-- `references/equality.md`: `Equality` classes, deep vs shallow vs unordered comparison, a correct `==`/`hashCode` with list fields, Equatable/freezed behavior, `EqualityBy`/`EqualitySet`/`EqualityMap` for "same id" semantics, and `CaseInsensitiveEquality`.
+- `references/equality.md`: `Equality` classes, deep vs shallow vs unordered comparison, a correct `==`/`hashCode` with list fields, freezed behavior, `EqualityBy`/`EqualitySet`/`EqualityMap` for "same id" semantics, and `CaseInsensitiveEquality`.
 - `references/structures-and-algorithms.md`: `HeapPriorityQueue`, `QueueList`, `CanonicalizedMap`, `BoolList`, `UnionSet`, `CombinedListView`, unmodifiable wrappers, `binarySearch`/`lowerBound` on sorted lists, in-place sorts, `mergeMaps`, and graphs.

@@ -22,20 +22,22 @@ The `inner` argument composes: `ListEquality(SetEquality())` compares lists of s
 
 ## Value classes with collection fields
 
-**Prefer Equatable or freezed.** Both compare `List`/`Map`/`Set` fields deeply and hash them consistently, so nothing extra is needed:
+**Prefer freezed.** Its generated `==` and `hashCode` compare `List`/`Map`/`Set` fields deeply, so nothing extra is needed:
 
 ```dart
-final class Todo extends Equatable {
-  const Todo(this.id, this.title, {this.tags = const []});
-  final String id;
-  final String title;
-  final List<String> tags;
-  @override
-  List<Object?> get props => [id, title, tags]; // tags compared element by element
+@freezed
+abstract class Todo with _$Todo {
+  const factory Todo(
+    String id,
+    String title, {
+    @Default(false) bool done,
+    DateTime? due,
+    @Default(<String>[]) List<String> tags, // compared element by element
+  }) = _Todo;
 }
 ```
 
-freezed generates `DeepCollectionEquality().equals/hash` for collection fields. It also wraps collection fields in unmodifiable views by default, so `todo.tags.add(...)` throws. That's intended.
+freezed also wraps collection fields in unmodifiable views, so `todo.tags.add(...)` throws. That's intended: build a new list and `copyWith` it.
 
 **A hand-written `==` must deep-compare in both `==` and `hashCode`:**
 
