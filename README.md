@@ -17,7 +17,7 @@ The repo is private, so this uses your local git credentials (SSH key or `gh aut
 
 | Skill | Covers |
 |---|---|
-| `bloc-skill` | Bloc/Cubit, get_it `locator`, Page-owned blocs, child widgets with callbacks, go_router, events and concurrency, WebSockets, hydrated_bloc, testing |
+| `bloc-skill` | Bloc/Cubit with freezed sealed states and events, get_it `locator`, Page-owned blocs, child widgets with callbacks, go_router, events and concurrency, WebSockets, hydrated_bloc, testing |
 | `rxdart-repository-skill` | `BehaviorSubject` + `ValueStream` in repositories for shared state (current user, settings) |
 | `collection-skill` | `package:collection` vs Dart core: lookups, sorting, grouping, equality, data structures |
 | `dio-networking-skill` | `ApiClient` over dio, typed `ApiException`, single-flight token refresh, retry, cancellation, uploads |
@@ -30,7 +30,7 @@ The repo is private, so this uses your local git credentials (SSH key or `gh aut
 | `accessibility-skill` | Semantics, tap targets, text scaling, announcements, guideline tests |
 | `animation-skill` | Implicit vs explicit, AnimationController lifecycle, staggered/state-triggered/gesture-physics animations, go_router transitions, Hero, animation tests |
 
-The skills reference each other (e.g. the auth skill wires into the dio interceptor and the bloc locator), so they're designed to be installed together.
+Each skill works on its own and adapts to the project's stack. Where another skill goes deeper, it's mentioned as optional.
 
 ## Update
 
