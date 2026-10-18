@@ -282,13 +282,13 @@ Register it with `ProviderScope(observers: [AppProviderObserver(reporter)], chil
 ```dart
 // bloc: in the app root's listener on the session state (next to the logout cleanup)
 listener: (_, state) => switch (state) {
-  Authenticated(:final user) => locator<ErrorReporter>().setUser(user.id),
-  Unauthenticated() => locator<ErrorReporter>().setUser(null),
-  AuthUnknown() => null,
+  AuthStateAuthenticated(:final user) => locator<ErrorReporter>().setUser(user.id),
+  AuthStateUnauthenticated() => locator<ErrorReporter>().setUser(null),
+  AuthStateUnknown() => null,
 },
 ```
 
-Riverpod: the same switch inside `ref.listen(authStatusProvider, ...)` at the root. Anywhere else: call `setUser(id)` right after login succeeds and `setUser(null)` on logout. Always pass an opaque id, never an email.
+`AuthState` is the session's sealed union (unknown / authenticated / unauthenticated). Riverpod: the same switch inside `ref.listen(authStatusProvider, ...)` at the root. Anywhere else: call `setUser(id)` right after login succeeds and `setUser(null)` on logout. Always pass an opaque id, never an email.
 
 ## Pitfalls checklist
 
