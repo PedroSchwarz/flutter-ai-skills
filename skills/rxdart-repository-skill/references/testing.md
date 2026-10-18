@@ -116,8 +116,8 @@ blocTest<ProfileCubit, ProfileState>(
   build: () => ProfileCubit(repository: repository),
   act: (c) => c.load(),
   expect: () => const [
-    ProfileState(status: ProfileStatus.loading),
-    ProfileState(user: _ada, status: ProfileStatus.loading),
+    ProfileState(status: ProfileStatus.loading()),
+    ProfileState(user: _ada, status: ProfileStatus.loading()),
     ProfileState(user: _ada),
   ],
 );

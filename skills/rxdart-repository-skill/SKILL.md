@@ -11,8 +11,17 @@ Before writing code, read `pubspec.yaml` and any existing repository. **Match th
 
 ```yaml
 dependencies:
-  rxdart: ^0.28.0   # verified Oct 2026; latest stable
+  rxdart: ^0.28.0              # verified Oct 2026; latest stable
+  freezed_annotation: ^3.1.0   # models and states (value equality the equality guard relies on)
+  json_annotation: ^4.9.0
+
+dev_dependencies:
+  build_runner: ^2.15.0
+  freezed: ^3.2.5              # ^4.0.0 only on Dart >= 3.13
+  json_serializable: ^6.14.0
 ```
+
+Keep freezed's `map`/`when` helpers off in `build.yaml` (`freezed: options: {map: false, when: false}`) and use `switch` patterns. Without codegen, hand-write `==`/`hashCode` on the models: the repository's equality guard depends on value equality.
 
 ## When to use it
 
@@ -46,7 +55,7 @@ Why not alternatives:
    - does nothing once the subject is closed (`add` after `close` throws `StateError`)
 
    Other repositories change the data by calling this repository's methods, never by holding their own copy.
-4. **Immutable models with value equality** (Equatable or freezed). Never mutate the current object and `add` it again: the equality guard sees the same instance and drops the change, and consumers that compare old and new states see no difference.
+4. **Immutable models with value equality** (freezed). Never mutate the current object and `add` it again: the equality guard sees the same instance and drops the change, and consumers that compare old and new states see no difference.
 5. **Errors go to the caller, not into the subject.** Mutations throw a typed exception (`UserException(UserFailure.network)`). Don't use `_user.addError(...)` for a failed request. A BehaviorSubject **replays the last error** to every new listener until the next value arrives, so one failed save would break every screen opened afterwards. A failure is an operation result, not data.
 6. **Seed when there's an honest initial value.** Use `BehaviorSubject<User?>.seeded(null)` when "no user" is a real state, and `.value` is then always safe. Use an unseeded subject only when "not known yet" must differ from every real value. In that case read it with `valueOrNull`/`hasValue`, because `.value` on an empty subject throws `ValueStreamError`.
 7. **Loading and failure status live in the bloc.** The repository holds data, and the bloc holds `status`/`failure` for its screen. Don't add `isLoading` subjects to repositories.
@@ -59,26 +68,16 @@ Why not alternatives:
 
 ```dart
 // data/user/user.dart
-final class User extends Equatable {
-  const User({required this.id, required this.name, required this.email, this.avatarUrl});
+@freezed
+abstract class User with _$User {
+  const factory User({
+    required String id,
+    required String name,
+    required String email,
+    @JsonKey(name: 'avatar_url') String? avatarUrl,
+  }) = _User;
 
-  factory User.fromJson(Map<String, dynamic> json) => User(
-        id: json['id'] as String,
-        name: json['name'] as String,
-        email: json['email'] as String,
-        avatarUrl: json['avatar_url'] as String?,
-      );
-
-  final String id;
-  final String name;
-  final String email;
-  final String? avatarUrl;
-
-  User copyWith({String? name, String? avatarUrl}) =>
-      User(id: id, name: name ?? this.name, email: email, avatarUrl: avatarUrl ?? this.avatarUrl);
-
-  @override
-  List<Object?> get props => [id, name, email, avatarUrl];
+  factory User.fromJson(Map<String, dynamic> json) => _$UserFromJson(json);
 }
 ```
 
@@ -178,6 +177,23 @@ Logout wiring (app layer): wherever the app reacts to the session ending (e.g. a
 
 ```dart
 // presentation/profile/cubit/profile_cubit.dart
+@freezed
+sealed class ProfileStatus with _$ProfileStatus {
+  const factory ProfileStatus.idle() = ProfileStatusIdle;
+  const factory ProfileStatus.loading() = ProfileStatusLoading;
+  const factory ProfileStatus.saving() = ProfileStatusSaving;
+  const factory ProfileStatus.failure(UserFailure failure) = ProfileStatusFailure;
+}
+
+/// The user stays visible through every status, so it's a field next to a sealed status.
+@freezed
+abstract class ProfileState with _$ProfileState {
+  const factory ProfileState({
+    User? user,
+    @Default(ProfileStatus.idle()) ProfileStatus status,
+  }) = _ProfileState;
+}
+
 class ProfileCubit extends Cubit<ProfileState> {
   ProfileCubit({required UserRepository repository})
       : _repository = repository,
@@ -191,31 +207,31 @@ class ProfileCubit extends Cubit<ProfileState> {
   // The subject replays the current value on listen. Bloc doesn't dedupe the
   // first emit, so skip it here or the replay emits a copy of the initial state.
   void _onUser(User? user) {
-    if (user != state.user) emit(state.copyWith(user: () => user));
+    if (user != state.user) emit(state.copyWith(user: user));
   }
 
   Future<void> load() async {
-    if (state.status == ProfileStatus.loading) return;
-    emit(state.copyWith(status: ProfileStatus.loading, failure: () => null));
+    if (state.status is ProfileStatusLoading) return;
+    emit(state.copyWith(status: const ProfileStatus.loading()));
     try {
       await _repository.refresh(); // the user itself arrives through the stream
       if (isClosed) return;
-      emit(state.copyWith(status: ProfileStatus.idle));
+      emit(state.copyWith(status: const ProfileStatus.idle()));
     } on UserException catch (e) {
       if (isClosed) return;
-      emit(state.copyWith(status: ProfileStatus.failure, failure: () => e.failure));
+      emit(state.copyWith(status: ProfileStatus.failure(e.failure)));
     }
   }
 
   Future<void> rename(String name) async {
-    emit(state.copyWith(status: ProfileStatus.saving, failure: () => null));
+    emit(state.copyWith(status: const ProfileStatus.saving()));
     try {
       await _repository.updateName(name);
       if (isClosed) return;
-      emit(state.copyWith(status: ProfileStatus.idle));
+      emit(state.copyWith(status: const ProfileStatus.idle()));
     } on UserException catch (e) {
       if (isClosed) return;
-      emit(state.copyWith(status: ProfileStatus.failure, failure: () => e.failure));
+      emit(state.copyWith(status: ProfileStatus.failure(e.failure)));
     }
   }
 
@@ -227,7 +243,7 @@ class ProfileCubit extends Cubit<ProfileState> {
 }
 ```
 
-`ProfileState` is an Equatable state: `User? user`, `ProfileStatus status` (`idle, loading, saving, failure`) and `UserFailure? failure`, with nullable fields set in copyWith through `() => value`.
+The user stays on screen through every status, so `ProfileState` is one freezed class with `User? user` next to a sealed `ProfileStatus` (`idle` / `loading` / `saving` / `failure(UserFailure)`). freezed's `copyWith(user: null)` really clears the user. Both live in the cubit file, with `part 'profile_cubit.freezed.dart';`.
 
 Key points:
 - **The user only enters bloc state from the stream**, never from `refresh()`'s return value. So edits made elsewhere (another screen, a push, logout) show up here automatically, and there's exactly one path to test.
@@ -241,7 +257,7 @@ on<ProfileSubscriptionRequested>(
   (event, emit) => emit.onEach<User?>(
     _repository.user,
     onData: (user) {
-      if (user != state.user) emit(state.copyWith(user: () => user));
+      if (user != state.user) emit(state.copyWith(user: user));
     },
   ),
   transformer: restartable(),
@@ -266,7 +282,7 @@ class CurrentUserNotifier extends Notifier<User?> {
 final currentUserProvider = NotifierProvider<CurrentUserNotifier, User?>(CurrentUserNotifier.new);
 ```
 
-The same rule applies: the initial value comes from the snapshot, then changes come from the stream. A `StreamProvider` also works, but starts as `AsyncLoading` for one frame. Loading and failure of `refresh()`/`updateName()` belong in a separate (autoDispose) screen notifier, as `ProfileStatus` does in the cubit.
+The same rule applies: the initial value comes from the snapshot, then changes come from the stream. A `StreamProvider` also works, but starts as `AsyncLoading` for one frame. Loading and failure of `refresh()`/`updateName()` belong in a separate (autoDispose) screen notifier, as `ProfileState.status` does in the cubit.
 
 ### Without a state management package
 

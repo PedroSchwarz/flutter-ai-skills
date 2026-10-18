@@ -67,14 +67,14 @@ final _items = BehaviorSubject<List<CartItem>>.seeded(const []);
 ValueStream<List<CartItem>> get items => _items.stream;
 
 void _set(List<CartItem> next) {
-  if (_items.isClosed || listEquals(_items.value, next)) return; // or a freezed/Equatable wrapper
+  if (_items.isClosed || listEquals(_items.value, next)) return; // or a freezed wrapper class
   _items.add(List.unmodifiable(next));
 }
 ```
 
 A consumer interested in one entity derives it: `items.map((all) => all.firstWhereOrNull((i) => i.id == id)).distinct()` (`firstWhereOrNull` is from `package:collection`). Don't create a subject per id unless the set is huge, and if you do, keep them in a `Map<String, BehaviorSubject<T>>` that you close on `clear()`/`dispose()`.
 
-`listEquals` comes from Flutter's foundation. In pure Dart use `const ListEquality().equals` from `package:collection`, or wrap the list in an Equatable class.
+`listEquals` comes from Flutter's foundation. In pure Dart use `const ListEquality().equals` from `package:collection`, or wrap the list in a freezed class (its `==` compares list fields deeply).
 
 ## Session scopes
 
