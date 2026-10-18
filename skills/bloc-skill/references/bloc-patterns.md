@@ -2,7 +2,18 @@
 
 ## State modeling
 
-States and events are **freezed sealed unions**: one `const factory` per variant, each redirected to a public class named `<Union><Variant>`.
+Events are always a freezed sealed union. States take one of two freezed shapes:
+
+| Use a **sealed union** when | Use a **single constructor** when |
+|---|---|
+| The screen is in exactly one of a few states, and each carries different data | The same data stays on screen through every status |
+| Auth (unknown / authenticated / unauthenticated), a detail page (loading / loaded / not found), search (idle / loading / results), wizard steps | Lists with refresh and pagination, forms, settings, a profile that stays visible while saving |
+| A variant would only ever hold one or two fields | Several variants would repeat the same fields and flags |
+| You want the compiler to force every screen to handle a new state | Updates are mostly `copyWith` of one or two fields |
+
+### A. Sealed union
+
+One `const factory` per variant, each redirected to a public class named `<Union><Variant>`.
 
 ```dart
 // auth_state.dart
@@ -37,45 +48,15 @@ part 'auth_event.dart';
 part 'auth_state.dart';
 ```
 
-Rules:
+Rules for unions:
 - **Public redirect names** (`= AuthStateAuthenticated`, not `= _Authenticated`), so the UI, `listenWhen` and tests can match on them.
 - **`copyWith` lives on the variant classes.** Narrow first (`if (state case final TodosStateSuccess s) emit(s.copyWith(...))`). freezed puts a field and its `copyWith` on the union type only when **every** factory declares it with the same type.
-- **Getters on the union** (`int get pendingCount`, `bool get hasReachedMax`) need `const TodosState._();`. Implement them with a `switch (this)`.
+- **Getters on the union** (`int get pendingCount`) need `const TodosState._();`. Implement them with a `switch (this)`.
 - **No `when`/`map`.** Use Dart `switch` patterns, and disable the helpers in `build.yaml` (SKILL.md). Private factory names (`._ticked`) only compile with the helpers off.
-- **Lists:** build new ones (`[...s.items, item]`). freezed wraps list/map/set fields in unmodifiable views, so `s.items.add(x)` throws instead of silently mutating state.
-- Don't put `@freezed` on Blocs/Cubits, only on immutable values.
 
-### Keep on-screen data on the variant that shows it
+A variant can carry the sub-status of the data it shows, so a refresh doesn't wipe the screen: `TodosState.success(todos, isRefreshing, failure)` in SKILL.md. Once several variants need the same flags, switch to shape B.
 
-A refresh, a "load more" or a failed action shouldn't wipe what the user sees. Put that data and its sub-status on the variant itself, rather than adding a top-level `status` enum next to nullable fields:
-
-```dart
-// feed_state.dart
-part of 'feed_bloc.dart';
-
-@freezed
-sealed class FeedState with _$FeedState {
-  const FeedState._();
-
-  const factory FeedState.loading() = FeedStateLoading;
-  const factory FeedState.failure(FeedFailure failure) = FeedStateFailure;
-  const factory FeedState.loaded({
-    required List<String> items,
-    String? cursor, // null after the last page
-    @Default(false) bool isLoadingMore,
-    FeedFailure? loadMoreFailure,
-  }) = FeedStateLoaded;
-
-  bool get hasReachedMax => switch (this) {
-        FeedStateLoaded(:final cursor) => cursor == null,
-        _ => false,
-      };
-}
-```
-
-`TodosState.success(todos, isRefreshing, failure)` in SKILL.md follows the same rule.
-
-### A value every variant carries
+#### A value every variant carries
 
 When something is orthogonal to loading/success/failure (a socket's connection status, a sync indicator), declare it on every factory. freezed then exposes it and its `copyWith` on the union type, so `state.copyWith(connection: c)` works in any variant:
 
@@ -92,9 +73,42 @@ sealed class ChatState with _$ChatState {
 }
 ```
 
-### Forms: field values plus a sealed status
+### B. Single constructor
 
-A form's typed values must survive every status, so the state is one freezed class, and the mutually exclusive part, the status, is a sealed union field:
+One `const factory` with a `status` enum and every field the screen needs. Give each a `@Default` (or make it nullable) so `const FeedState()` is the initial state. Mark a field `required` only when it has no sensible initial value (an id the screen was opened with), and pass it in the bloc's `super(...)`:
+
+```dart
+// feed_state.dart
+part of 'feed_bloc.dart';
+
+enum FeedStatus { initial, loading, success, failure }
+
+@freezed
+abstract class FeedState with _$FeedState {
+  const factory FeedState({
+    @Default(FeedStatus.initial) FeedStatus status,
+    @Default(<String>[]) List<String> items,
+    String? cursor,
+    @Default(false) bool hasReachedMax,
+    FeedFailure? failure,
+  }) = _FeedState;
+}
+```
+
+Rules for single-constructor states:
+- **Data survives status changes.** `copyWith(status: FeedStatus.loading)` keeps `items`, so lists stay visible during refresh, load-more and failure.
+- **Clear one-off fields when an action starts** (`copyWith(..., failure: null)`). freezed's `copyWith` really sets `null`; no `() => value` wrapper.
+- **The UI switches on `state.status`**, and reads the fields it needs (`state.items.isEmpty` to choose between a spinner and the list).
+- **Derived values are getters** (needs `const FeedState._();`), never extra fields that can drift out of sync.
+- Name the class with a private redirect (`= _FeedState`). Nothing matches on it.
+
+Both shapes:
+- **Lists:** build new ones (`[...state.items, item]`). freezed wraps list/map/set fields in unmodifiable views, so `state.items.add(x)` throws instead of silently mutating state.
+- Don't put `@freezed` on Blocs/Cubits, only on immutable values.
+
+#### Forms
+
+A form's typed values must survive every status, which makes it a single constructor:
 
 ```dart
 // login_state.dart
@@ -102,27 +116,22 @@ part of 'login_cubit.dart';
 
 final _emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
 
-@freezed
-sealed class LoginStatus with _$LoginStatus {
-  const factory LoginStatus.idle() = LoginStatusIdle;
-  const factory LoginStatus.submitting() = LoginStatusSubmitting;
-  const factory LoginStatus.success() = LoginStatusSuccess;
-  const factory LoginStatus.failure(AuthFailure failure) = LoginStatusFailure;
-}
+enum LoginStatus { idle, submitting, success, failure }
 
 @freezed
 abstract class LoginState with _$LoginState {
-  const LoginState._();
+  const LoginState._(); // needed for the getters below
 
   const factory LoginState({
     @Default('') String email,
     @Default('') String password,
-    @Default(LoginStatus.idle()) LoginStatus status,
+    @Default(LoginStatus.idle) LoginStatus status,
+    AuthFailure? failure,
   }) = _LoginState;
 
   bool get isEmailValid => _emailRegex.hasMatch(email);
   bool get isPasswordValid => password.length >= 8;
-  bool get canSubmit => isEmailValid && isPasswordValid && status is! LoginStatusSubmitting;
+  bool get canSubmit => isEmailValid && isPasswordValid && status != LoginStatus.submitting;
 }
 ```
 
@@ -134,27 +143,28 @@ class LoginCubit extends Cubit<LoginState> {
 
   final LoginRepository _repository;
 
-  void emailChanged(String email) => emit(state.copyWith(email: email, status: const LoginStatus.idle()));
+  void emailChanged(String email) =>
+      emit(state.copyWith(email: email, status: LoginStatus.idle, failure: null));
   void passwordChanged(String password) =>
-      emit(state.copyWith(password: password, status: const LoginStatus.idle()));
+      emit(state.copyWith(password: password, status: LoginStatus.idle, failure: null));
 
   Future<void> submit() async {
     if (!state.canSubmit) return;
-    emit(state.copyWith(status: const LoginStatus.submitting()));
+    emit(state.copyWith(status: LoginStatus.submitting, failure: null));
     try {
       await _repository.login(state.email, state.password);
       if (isClosed) return;
-      emit(state.copyWith(status: const LoginStatus.success()));
+      emit(state.copyWith(status: LoginStatus.success));
     } on AuthException catch (e, st) {
       addError(e, st);
       if (isClosed) return;
-      emit(state.copyWith(status: LoginStatus.failure(e.failure))); // the typed values stay
+      emit(state.copyWith(status: LoginStatus.failure, failure: e.failure)); // the typed values stay
     }
   }
 }
 ```
 
-Keep derived values (`canSubmit`, validity) as getters on the state, not separate fields, so they can't drift out of sync. Use `formz` only if the project already uses it.
+Keep derived values (`canSubmit`, validity) as getters, not separate fields. Use `formz` only if the project already uses it.
 
 ### Data models with JSON
 
@@ -314,15 +324,15 @@ class ConnectivityCubit extends Cubit<ConnectivityState> {
 
 ```dart
 Future<void> load() async {
-  if (state.status is ProfileStatusLoading) return;
-  emit(state.copyWith(status: const ProfileStatus.loading()));
+  if (state.status == ProfileStatus.loading) return;
+  emit(state.copyWith(status: ProfileStatus.loading, failure: null));
   try {
     await _repository.refresh(); // the user itself arrives through the stream
     if (isClosed) return;
-    emit(state.copyWith(status: const ProfileStatus.idle()));
+    emit(state.copyWith(status: ProfileStatus.idle));
   } on UserException catch (e) {
     if (isClosed) return;
-    emit(state.copyWith(status: ProfileStatus.failure(e.failure)));
+    emit(state.copyWith(status: ProfileStatus.failure, failure: e.failure));
   }
 }
 ```
@@ -331,13 +341,13 @@ Without the `isClosed` guard, leaving the screen mid-request throws `StateError:
 
 ## Pagination (infinite scroll)
 
-With `FeedState` from above:
+With the single-constructor `FeedState` from above:
 
 ```dart
 class FeedBloc extends Bloc<FeedEvent, FeedState> {
   FeedBloc({required FeedRepository repository})
       : _repository = repository,
-        super(const FeedState.loading()) {
+        super(const FeedState()) {
     on<FeedRefreshed>(_onRefreshed, transformer: restartable());
     on<FeedNextPageRequested>(_onNextPage, transformer: throttleDroppable(const Duration(milliseconds: 100)));
   }
@@ -345,29 +355,35 @@ class FeedBloc extends Bloc<FeedEvent, FeedState> {
   final FeedRepository _repository;
 
   Future<void> _onRefreshed(FeedRefreshed e, Emitter<FeedState> emit) async {
+    emit(state.copyWith(status: FeedStatus.loading, failure: null)); // items stay visible
     try {
       final page = await _repository.fetchFeed();
-      emit(FeedState.loaded(items: page.items, cursor: page.nextCursor));
+      emit(FeedState(
+        status: FeedStatus.success,
+        items: page.items,
+        cursor: page.nextCursor,
+        hasReachedMax: page.nextCursor == null,
+      ));
     } on FeedException catch (e, st) {
       addError(e, st);
-      emit(FeedState.failure(e.failure));
+      emit(state.copyWith(status: FeedStatus.failure, failure: e.failure));
     }
   }
 
   Future<void> _onNextPage(FeedNextPageRequested e, Emitter<FeedState> emit) async {
-    final current = state;
-    if (current is! FeedStateLoaded || current.hasReachedMax || current.isLoadingMore) return;
-    emit(current.copyWith(isLoadingMore: true, loadMoreFailure: null));
+    if (state.hasReachedMax || state.status == FeedStatus.loading || state.status == FeedStatus.initial) return;
+    emit(state.copyWith(status: FeedStatus.loading, failure: null));
     try {
-      final page = await _repository.fetchFeed(cursor: current.cursor);
-      emit(current.copyWith(
-        items: [...current.items, ...page.items],
+      final page = await _repository.fetchFeed(cursor: state.cursor);
+      emit(state.copyWith(
+        status: FeedStatus.success,
+        items: [...state.items, ...page.items],
         cursor: page.nextCursor,
-        isLoadingMore: false,
+        hasReachedMax: page.nextCursor == null,
       ));
     } on FeedException catch (e, st) {
       addError(e, st);
-      emit(current.copyWith(isLoadingMore: false, loadMoreFailure: e.failure)); // keep items visible
+      emit(state.copyWith(status: FeedStatus.failure, failure: e.failure)); // keep items visible
     }
   }
 }
@@ -400,7 +416,7 @@ BlocListener<AuthBloc, AuthState>(
 ## Pitfalls checklist
 
 - State not updating → the new state equals the old one (same values), or a hand-built list reused the old instance. Clear one-off fields like `failure` at the start of each action, so the same error twice still emits.
-- `copyWith` isn't defined for the type `TodosState` → narrow to the variant first (`TodosStateSuccess`).
+- `copyWith` isn't defined for the type `TodosState` (sealed union) → narrow to the variant first (`TodosStateSuccess`). If that happens everywhere, the state is probably a single-constructor case.
 - Stale generated code (`_$TodosState` errors after editing a factory) → rerun `dart run build_runner build -d`.
 - "Cannot add new events after calling close" → a Page closed an app-scoped singleton bloc in `dispose()`. Pages may only close blocs registered with `registerFactory`.
 - Stale data from the previous visit, or a stream still running after leaving a screen → a screen bloc was registered as a singleton instead of a factory.

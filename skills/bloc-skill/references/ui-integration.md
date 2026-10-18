@@ -378,6 +378,6 @@ BlocListener<CheckoutBloc, CheckoutState>(
 
 ## Loading/overlay patterns
 
-- Don't scatter `isLoading` booleans. Derive them from the variant (`state is TodosStateLoading`) or from a flag on the variant that keeps data on screen (`isRefreshing`, `isLoadingMore`).
-- For a blocking overlay during submit, have a `BlocSelector(bloc: _cubit, selector: (s) => s.status is LoginStatusSubmitting, ...)` in the Page pass `isSubmitting` to the form widget, which wraps itself in an `AbsorbPointer` + progress indicator.
+- Don't scatter `isLoading` booleans. Derive them from the variant (`state is TodosStateLoading`, `isRefreshing` on a sealed state) or from `status` (`state.status == FeedStatus.loading` on a single-constructor state).
+- For a blocking overlay during submit, have a `BlocSelector(bloc: _cubit, selector: (s) => s.status == LoginStatus.submitting, ...)` in the Page pass `isSubmitting` to the form widget, which wraps itself in an `AbsorbPointer` + progress indicator.
 - For pull-to-refresh, the Page passes an `AsyncCallback` that completes when the refresh ends (`_onRefresh` above, or a cubit method's own `Future`).
