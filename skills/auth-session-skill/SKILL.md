@@ -12,7 +12,16 @@ dependencies:
   flutter_secure_storage: ^11.2.0   # verified Oct 2026; Android minSdk 24
   shared_preferences: ^2.5.6        # SharedPreferencesAsync; needs Flutter >= 3.41 / Dart 3.11
   rxdart: ^0.28.0
+  freezed_annotation: ^3.1.0        # AuthTokens and the bloc states
+  json_annotation: ^4.9.0
+
+dev_dependencies:
+  build_runner: ^2.15.0
+  freezed: ^3.2.5                   # ^4.0.0 only on Dart >= 3.13
+  json_serializable: ^6.14.0
 ```
+
+Models and states are freezed classes. Keep freezed's `map`/`when` helpers off in `build.yaml` (`freezed: options: {map: false, when: false}`) and use `switch` patterns. Run `dart run build_runner build -d` after changing them.
 
 - **flutter_secure_storage 11** removed everything that was deprecated in 10: `encryptedSharedPreferences`, `sharedPreferencesName` (use `storageNamespace`), and the RSA-PKCS1 and AES-CBC ciphers. An app still on a version **older than 10** must ship a release on 10 first so existing data is migrated. Otherwise stored values are lost. `checkUpgradeStatus()` (11.1+) reports such a loss.
 - Use **`SharedPreferencesAsync`** (or `SharedPreferencesWithCache`), not the legacy `SharedPreferences.getInstance()`. On Android they're different stores, so don't mix them for the same keys.
@@ -29,6 +38,7 @@ Check `pubspec.yaml` and one existing feature, then pick the matching parts:
 | Other DI (Riverpod providers, constructor injection) | In `main()`: `final storage = SecureStorage(); await storage.init();` **before** `runApp`, then build `TokenStorage` → `ApiClient` → `AuthRepository` once and provide them the project's way |
 | `dio` | Implement **What the HTTP layer must do** as a `QueuedInterceptor` (notes there) |
 | `http` or another client | Implement the same contract in the project's client wrapper |
+| No freezed/build_runner, and adding it isn't wanted | Hand-write `==`/`hashCode` (and `toString` for `AuthTokens`), and make the states plain `sealed class` + `final class` variants with the same names |
 | No `rxdart`, and adding it isn't wanted | Keep the same API (`status` stream + `currentStatus`) with a `StreamController<AuthStatus>.broadcast()` and a `_current` field. New listeners then don't get the current value automatically, so consumers must read `currentStatus` first |
 
 ## How the pieces fit
@@ -59,7 +69,7 @@ SecureStorage (Keychain/Keystore + install marker)
 10. **Session expiry comes from the HTTP layer only.** When the refresh token is rejected, it clears the tokens and calls `AuthRepository.sessionExpired()`. A network failure never logs out.
 11. **Two state holders, two jobs:**
     - **Session state** is app-scoped (`AuthBloc` as a singleton, or a non-autoDispose Riverpod `Notifier`). It maps status + user to the session and is read by the router and app-level listeners.
-    - **Login form state** is screen-scoped (`LoginCubit` owned by `LoginPage`, or an autoDispose notifier). It submits the form and holds `LoginStatus`/`AuthFailure`.
+    - **Login form state** is screen-scoped (`LoginCubit` owned by `LoginPage`, or an autoDispose notifier). It submits the form and holds a sealed `LoginState` (`idle` / `submitting` / `failure(AuthFailure)`).
 
     A successful login needs no navigation code: the session becomes authenticated and the router redirect leaves `/login`.
 12. **All user data is cleared when the session ends**, whether by logout, expiry or rejection at startup. One app-level listener does it (see Cleanup). The singletons survive the session, so they must be reset explicitly.
@@ -134,24 +144,19 @@ class SecureStorage {
 
 ```dart
 // data/auth/auth_tokens.dart
-final class AuthTokens extends Equatable {
-  const AuthTokens({required this.accessToken, required this.refreshToken});
+@freezed
+abstract class AuthTokens with _$AuthTokens {
+  const AuthTokens._();
 
-  factory AuthTokens.fromJson(Map<String, dynamic> json) => AuthTokens(
-        accessToken: json['access_token'] as String,
-        refreshToken: json['refresh_token'] as String,
-      );
+  const factory AuthTokens({
+    @JsonKey(name: 'access_token') required String accessToken,
+    @JsonKey(name: 'refresh_token') required String refreshToken,
+  }) = _AuthTokens;
 
-  final String accessToken;
-  final String refreshToken;
-
-  Map<String, dynamic> toJson() => {'access_token': accessToken, 'refresh_token': refreshToken};
+  factory AuthTokens.fromJson(Map<String, dynamic> json) => _$AuthTokensFromJson(json);
 
   @override
-  List<Object?> get props => [accessToken, refreshToken];
-
-  @override
-  String toString() => 'AuthTokens(***)'; // never log tokens
+  String toString() => 'AuthTokens(***)'; // never log tokens; freezed keeps a hand-written toString
 }
 ```
 
@@ -325,39 +330,21 @@ Test it: concurrent 401s cause one refresh, a rejected refresh ends the session,
 
 ```dart
 // app/auth/bloc/auth_event.dart + auth_state.dart
-sealed class AuthEvent {
-  const AuthEvent();
+@freezed
+sealed class AuthEvent with _$AuthEvent {
+  const factory AuthEvent.subscriptionRequested() = AuthSubscriptionRequested;
+  const factory AuthEvent.logoutRequested() = AuthLogoutRequested;
 }
 
-final class AuthSubscriptionRequested extends AuthEvent {
-  const AuthSubscriptionRequested();
-}
-
-final class AuthLogoutRequested extends AuthEvent {
-  const AuthLogoutRequested();
-}
-
-sealed class AuthState extends Equatable {
-  const AuthState();
-  @override
-  List<Object?> get props => [];
-}
-
-final class AuthUnknown extends AuthState {
-  const AuthUnknown();
-}
-
-final class Authenticated extends AuthState {
-  const Authenticated(this.user);
-  final User user;
-  @override
-  List<Object?> get props => [user];
-}
-
-final class Unauthenticated extends AuthState {
-  const Unauthenticated();
+@freezed
+sealed class AuthState with _$AuthState {
+  const factory AuthState.unknown() = AuthStateUnknown;
+  const factory AuthState.authenticated(User user) = AuthStateAuthenticated;
+  const factory AuthState.unauthenticated() = AuthStateUnauthenticated;
 }
 ```
+
+Both are `part` files of `auth_bloc.dart`, which declares `part 'auth_bloc.freezed.dart';` next to them. The login cubit file declares its own `part 'login_cubit.freezed.dart';`.
 
 ```dart
 // app/auth/bloc/auth_bloc.dart
@@ -366,7 +353,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
   AuthBloc({required AuthRepository authRepository, required UserRepository userRepository})
       : _auth = authRepository,
         _users = userRepository,
-        super(const AuthUnknown()) {
+        super(const AuthState.unknown()) {
     on<AuthSubscriptionRequested>(_onSubscriptionRequested, transformer: restartable());
     on<AuthLogoutRequested>((_, _) => _auth.logout(), transformer: droppable());
   }
@@ -381,13 +368,13 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       onData: (session) {
         switch (session) {
           case (AuthStatus.unknown, _):
-            emit(const AuthUnknown());
+            emit(const AuthState.unknown());
           case (AuthStatus.unauthenticated, _):
-            emit(const Unauthenticated());
+            emit(const AuthState.unauthenticated());
           case (AuthStatus.authenticated, final User user):
-            emit(Authenticated(user));
+            emit(AuthState.authenticated(user));
           case (AuthStatus.authenticated, null):
-            emit(const AuthUnknown()); // signed in, profile not loaded yet: keep the splash
+            emit(const AuthState.unknown()); // signed in, profile not loaded yet: keep the splash
             unawaited(_loadUser());
         }
       },
@@ -405,43 +392,41 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
 }
 ```
 
-- `combineLatest2` of the two `ValueStream`s emits immediately with their current values. `restartable()` makes re-adding `AuthSubscriptionRequested` (e.g. a splash "Retry" button) resubscribe, which triggers the user load again.
-- **Offline at startup with no cached user** leaves the app on `AuthUnknown`. The splash shows a retry while the device is offline. Caching the user locally (e.g. JSON in shared_preferences, emitted before the network refresh) makes that case rare.
+- `combineLatest2` of the two `ValueStream`s emits immediately with their current values. `restartable()` makes re-adding `AuthEvent.subscriptionRequested()` (e.g. a splash "Retry" button) resubscribe, which triggers the user load again.
+- The router redirect and app-level listeners `switch` over `AuthStateUnknown` / `AuthStateAuthenticated` / `AuthStateUnauthenticated`.
+- **Offline at startup with no cached user** leaves the app on `AuthStateUnknown`. The splash shows a retry while the device is offline. Caching the user locally (e.g. JSON in shared_preferences, emitted before the network refresh) makes that case rare.
 - `UserRepository` exposes `ValueStream<User?> user`, `refresh()` and `clear()` the same way `AuthRepository` exposes the status.
 
 ### LoginCubit (screen-scoped)
 
 ```dart
 // presentation/login/cubit/login_cubit.dart
-enum LoginStatus { idle, submitting, failure }
-
-final class LoginState extends Equatable {
-  const LoginState({this.status = LoginStatus.idle, this.failure});
-  final LoginStatus status;
-  final AuthFailure? failure;
-  @override
-  List<Object?> get props => [status, failure];
+@freezed
+sealed class LoginState with _$LoginState {
+  const factory LoginState.idle() = LoginStateIdle;
+  const factory LoginState.submitting() = LoginStateSubmitting;
+  const factory LoginState.failure(AuthFailure failure) = LoginStateFailure;
 }
 
 /// Screen-scoped: the login form. Success needs no state: AuthBloc becomes
-/// Authenticated and the router redirect leaves the login page.
+/// authenticated and the router redirect leaves the login page.
 class LoginCubit extends Cubit<LoginState> {
   LoginCubit({required AuthRepository authRepository})
       : _auth = authRepository,
-        super(const LoginState());
+        super(const LoginState.idle());
 
   final AuthRepository _auth;
 
   Future<void> submit({required String email, required String password}) async {
-    if (state.status == LoginStatus.submitting) return;
-    emit(const LoginState(status: LoginStatus.submitting));
+    if (state is LoginStateSubmitting) return;
+    emit(const LoginState.submitting());
     try {
       await _auth.login(email: email.trim(), password: password);
       if (isClosed) return;
-      emit(const LoginState());
+      emit(const LoginState.idle());
     } on AuthException catch (e) {
       if (isClosed) return;
-      emit(LoginState(status: LoginStatus.failure, failure: e.failure));
+      emit(LoginState.failure(e.failure));
     }
   }
 }
@@ -481,7 +466,7 @@ Future<void> setupLocator({required AppConfig config}) async {
     )
     ..registerLazySingleton<AuthBloc>(
       () => AuthBloc(authRepository: locator(), userRepository: locator())
-        ..add(const AuthSubscriptionRequested()),
+        ..add(const AuthEvent.subscriptionRequested()),
       dispose: (b) => b.close(),
     )
     ..registerFactory<LoginCubit>(() => LoginCubit(authRepository: locator()));
@@ -500,7 +485,7 @@ Without get_it, keep the same order by hand: `await secureStorage.init()` in `ma
 // app/view/app.dart: the app root's State (bloc version; Riverpod/Provider: references/other-state-management.md)
 BlocListener<AuthBloc, AuthState>(
   bloc: _authBloc,
-  listenWhen: (previous, current) => previous is! Unauthenticated && current is Unauthenticated,
+  listenWhen: (previous, current) => previous is! AuthStateUnauthenticated && current is AuthStateUnauthenticated,
   listener: (_, _) => _clearSession(),
   child: MaterialApp.router(routerConfig: _router),
 )
@@ -513,7 +498,7 @@ Future<void> _clearSession() async {
 }
 ```
 
-This also fires on a cold start that resolves to `Unauthenticated` (`AuthUnknown` → `Unauthenticated`). That's intended: it clears data left behind by a session that expired while the app was closed. Screens are disposed by the router redirect, so their screen-scoped state closes itself.
+This also fires on a cold start that resolves to unauthenticated (`AuthStateUnknown` → `AuthStateUnauthenticated`). That's intended: it clears data left behind by a session that expired while the app was closed. Screens are disposed by the router redirect, so their screen-scoped state closes itself.
 
 ## Pitfalls checklist
 

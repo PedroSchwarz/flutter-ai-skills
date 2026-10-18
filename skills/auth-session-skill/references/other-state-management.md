@@ -28,18 +28,18 @@ final authStatusProvider = NotifierProvider<AuthStatusNotifier, AuthStatus>(Auth
 /// Screen-scoped login form (autoDispose = the screen's lifetime).
 class LoginController extends Notifier<LoginState> {
   @override
-  LoginState build() => const LoginState();
+  LoginState build() => const LoginState.idle();
 
   Future<void> submit({required String email, required String password}) async {
-    if (state.status == LoginStatus.submitting) return;
-    state = const LoginState(status: LoginStatus.submitting);
+    if (state is LoginStateSubmitting) return;
+    state = const LoginState.submitting();
     try {
       await ref.read(authRepositoryProvider).login(email: email.trim(), password: password);
       if (!ref.mounted) return;
-      state = const LoginState();
+      state = const LoginState.idle();
     } on AuthException catch (e) {
       if (!ref.mounted) return;
-      state = LoginState(status: LoginStatus.failure, failure: e.failure);
+      state = LoginState.failure(e.failure);
     }
   }
 }
@@ -64,7 +64,7 @@ class SessionCleanup extends ConsumerWidget {
 }
 ```
 
-`LoginState` is the same class as in the bloc version (`LoginStatus status`, `AuthFailure? failure`).
+`LoginState` is the same freezed sealed class as in the bloc version (`idle` / `submitting` / `failure(AuthFailure)`).
 
 - **A `ValueStream` becomes a `Notifier`:** return `currentStatus` from `build()` (synchronous, so there's no loading frame), listen for changes, and cancel in `ref.onDispose`. A `StreamProvider` would also work, but starts as `AsyncLoading` for one frame.
 - Check `ref.mounted` after every `await` in a notifier, the same way `isClosed` is checked in a cubit.

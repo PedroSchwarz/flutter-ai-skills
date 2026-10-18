@@ -148,54 +148,54 @@ Back the repositories' `ValueStream` getters with real `BehaviorSubject`s. They 
       'signed out',
       build: () => AuthBloc(authRepository: auth, userRepository: users),
       act: (b) async {
-        b.add(const AuthSubscriptionRequested());
+        b.add(const AuthEvent.subscriptionRequested());
         await Future<void>.delayed(Duration.zero);
         status.add(AuthStatus.unauthenticated);
       },
-      expect: () => const [AuthUnknown(), Unauthenticated()],
+      expect: () => const [AuthState.unknown(), AuthState.unauthenticated()],
       verify: (_) => verify(() => auth.restoreSession()).called(1),
     );
 
     blocTest<AuthBloc, AuthState>(
-      'signed in: loads the user, then Authenticated',
+      'signed in: loads the user, then authenticated',
       setUp: () => when(() => users.refresh()).thenAnswer((_) async {
         user.add(_ada);
         return _ada;
       }),
       build: () => AuthBloc(authRepository: auth, userRepository: users),
       act: (b) async {
-        b.add(const AuthSubscriptionRequested());
+        b.add(const AuthEvent.subscriptionRequested());
         await Future<void>.delayed(Duration.zero);
         status.add(AuthStatus.authenticated);
       },
-      expect: () => const [AuthUnknown(), Authenticated(_ada)],
+      expect: () => const [AuthState.unknown(), AuthState.authenticated(_ada)],
       verify: (_) => verify(() => users.refresh()).called(1),
     );
 
     blocTest<AuthBloc, AuthState>(
-      'offline while loading the user: stays on AuthUnknown',
+      'offline while loading the user: stays unknown',
       setUp: () => when(() => users.refresh()).thenThrow(const UserException(UserFailure.network)),
       build: () => AuthBloc(authRepository: auth, userRepository: users),
       act: (b) async {
-        b.add(const AuthSubscriptionRequested());
+        b.add(const AuthEvent.subscriptionRequested());
         await Future<void>.delayed(Duration.zero);
         status.add(AuthStatus.authenticated);
       },
-      expect: () => const [AuthUnknown()],
+      expect: () => const [AuthState.unknown()],
     );
 
     blocTest<AuthBloc, AuthState>(
       'logout',
-      seed: () => const Authenticated(_ada),
+      seed: () => const AuthState.authenticated(_ada),
       build: () => AuthBloc(authRepository: auth, userRepository: users),
       act: (b) async {
         status.add(AuthStatus.authenticated);
         user.add(_ada);
-        b.add(const AuthSubscriptionRequested());
+        b.add(const AuthEvent.subscriptionRequested());
         await Future<void>.delayed(Duration.zero);
-        b.add(const AuthLogoutRequested());
+        b.add(const AuthEvent.logoutRequested());
       },
-      expect: () => const [Unauthenticated()],
+      expect: () => const [AuthState.unauthenticated()],
     );
   });
 ```
