@@ -129,7 +129,7 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) => BlocListener<LoginCubit, LoginState>(
         bloc: widget.cubit,
-        listenWhen: (previous, current) => current.status == LoginStatus.failure,
+        listenWhen: (previous, current) => current is LoginStateFailure,
         listener: (_, _) => setState(() => _failedAttempts++),
         child: Scaffold(
           body: Shake(
@@ -140,6 +140,8 @@ class _LoginPageState extends State<LoginPage> {
       );
 }
 ```
+
+`LoginState` is a sealed union (`idle` / `submitting` / `failure`), so every new `LoginStateFailure` (each one follows a `submitting`) shakes the form again.
 
 With Riverpod, `ref.listen` does the same:
 
