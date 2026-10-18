@@ -281,27 +281,33 @@ The repository uses an `ApiClient` whose methods return decoded JSON and throw `
 
 ```dart
 // presentation/todos/bloc (excerpt)
+@freezed
+sealed class TodosEvent with _$TodosEvent {
+  const factory TodosEvent.subscriptionRequested() = TodosSubscriptionRequested;
+  const factory TodosEvent.refreshRequested() = TodosRefreshRequested;
+  const factory TodosEvent.toggled(Todo todo) = TodosToggled;
+}
+
 enum TodosSyncStatus { idle, refreshing, offline }
 
-final class TodosState extends Equatable {
-  const TodosState({this.todos = const [], this.loaded = false, this.sync = TodosSyncStatus.idle});
-  final List<Todo> todos;
-  final bool loaded; // first emission from disk arrived
-  final TodosSyncStatus sync;
-  TodosState copyWith({List<Todo>? todos, bool? loaded, TodosSyncStatus? sync}) =>
-      TodosState(todos: todos ?? this.todos, loaded: loaded ?? this.loaded, sync: sync ?? this.sync);
-  @override
-  List<Object?> get props => [todos, loaded, sync];
+@freezed
+sealed class TodosState with _$TodosState {
+  // `sync` is on both variants, so `state.copyWith(sync: ...)` works on any state.
+  const factory TodosState.loading({@Default(TodosSyncStatus.idle) TodosSyncStatus sync}) = TodosStateLoading;
+  const factory TodosState.loaded({
+    required List<Todo> todos,
+    @Default(TodosSyncStatus.idle) TodosSyncStatus sync,
+  }) = TodosStateLoaded;
 }
 
 class TodosBloc extends Bloc<TodosEvent, TodosState> {
   TodosBloc({required OfflineTodosRepository repository})
       : _repository = repository,
-        super(const TodosState()) {
+        super(const TodosState.loading()) {
     on<TodosSubscriptionRequested>(
       (event, emit) => emit.forEach<List<Todo>>(
         _repository.watchTodos(),
-        onData: (todos) => state.copyWith(todos: todos, loaded: true),
+        onData: (todos) => TodosState.loaded(todos: todos, sync: state.sync),
       ),
       transformer: restartable(),
     );
@@ -324,7 +330,9 @@ class TodosBloc extends Bloc<TodosEvent, TodosState> {
 }
 ```
 
-- `loaded` distinguishes "no rows yet" (show a spinner until the first emission from disk) from "empty list" (show the empty state). The first emission arrives within milliseconds, even offline.
+- States and events are freezed sealed unions (`part 'todos_bloc.freezed.dart';`, freezed's `map`/`when` off in `build.yaml`). Without codegen, write the same variants as `sealed class` + `final class` with `==`/`hashCode`.
+- `TodosStateLoading` vs `TodosStateLoaded(todos: [])` distinguishes "no rows yet" (spinner until the first emission from disk) from "empty list" (empty state). The first emission arrives within milliseconds, even offline.
+- `sync` is declared on both variants, so `state.copyWith(sync: ...)` and `state.sync` work before the first rows arrive, and the first `loaded` keeps a refresh that already started.
 - A failed refresh doesn't replace the list with an error screen. Cached data stays, and only `sync` changes (show a small "offline" banner).
 
 ## With Riverpod
@@ -348,7 +356,7 @@ class TodosView extends ConsumerWidget {
 }
 ```
 
-`StreamProvider` starts as `AsyncLoading` until the first emission from disk, which is the same moment `loaded` turns true in the bloc version. Trigger `refresh()` from the Page (e.g. `ref.read(offlineTodosRepositoryProvider).refresh()` in `initState`, or a `RefreshIndicator`) and keep the sync status in a separate notifier.
+`StreamProvider` starts as `AsyncLoading` until the first emission from disk, which is the same moment the bloc version moves from `TodosStateLoading` to `TodosStateLoaded`. Trigger `refresh()` from the Page (e.g. `ref.read(offlineTodosRepositoryProvider).refresh()` in `initState`, or a `RefreshIndicator`) and keep the sync status in a separate notifier.
 
 ## Sync triggers (app layer)
 
