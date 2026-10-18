@@ -22,10 +22,23 @@ class ProductRepository {
 ```
 
 ```dart
+@freezed
+sealed class ProductSearchEvent with _$ProductSearchEvent {
+  const factory ProductSearchEvent.queryChanged(String query) = ProductSearchQueryChanged;
+}
+
+@freezed
+sealed class ProductSearchState with _$ProductSearchState {
+  const factory ProductSearchState.idle() = ProductSearchStateIdle;
+  const factory ProductSearchState.loading() = ProductSearchStateLoading;
+  const factory ProductSearchState.success(List<String> results) = ProductSearchStateSuccess;
+  const factory ProductSearchState.failure(SearchFailure failure) = ProductSearchStateFailure;
+}
+
 class ProductSearchBloc extends Bloc<ProductSearchEvent, ProductSearchState> {
   ProductSearchBloc({required ProductRepository repository})
       : _repository = repository,
-        super(const ProductSearchState()) {
+        super(const ProductSearchState.idle()) {
     on<ProductSearchQueryChanged>(
       _onQueryChanged,
       transformer: debounceRestartable(const Duration(milliseconds: 300)),
@@ -39,13 +52,13 @@ class ProductSearchBloc extends Bloc<ProductSearchEvent, ProductSearchState> {
     // restartable() stops the previous handler from emitting, but its HTTP request keeps
     // running. Cancel it so the server and the radio stop working on a stale query.
     _cancelToken?.cancel();
-    if (event.query.trim().isEmpty) return emit(const ProductSearchState());
+    if (event.query.trim().isEmpty) return emit(const ProductSearchState.idle());
     final token = _cancelToken = CancelToken();
-    emit(ProductSearchState(results: state.results, loading: true));
+    emit(const ProductSearchState.loading());
     try {
-      emit(ProductSearchState(results: await _repository.search(event.query, cancelToken: token)));
+      emit(ProductSearchState.success(await _repository.search(event.query, cancelToken: token)));
     } on SearchException catch (e) {
-      emit(ProductSearchState(results: state.results, failure: e.failure));
+      emit(ProductSearchState.failure(e.failure));
     } on ApiException catch (e) {
       if (e.type != ApiErrorType.cancelled) rethrow;
     }

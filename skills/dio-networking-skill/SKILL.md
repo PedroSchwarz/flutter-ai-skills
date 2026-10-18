@@ -254,26 +254,23 @@ Adapt `_refresh` to the backend's refresh endpoint and JSON shape.
 ### What the interceptor needs
 
 ```dart
-final class AuthTokens extends Equatable {
-  const AuthTokens({required this.accessToken, required this.refreshToken});
+@freezed
+abstract class AuthTokens with _$AuthTokens {
+  const AuthTokens._();
 
-  factory AuthTokens.fromJson(Map<String, dynamic> json) => AuthTokens(
-        accessToken: json['access_token'] as String,
-        refreshToken: json['refresh_token'] as String,
-      );
+  const factory AuthTokens({
+    @JsonKey(name: 'access_token') required String accessToken,
+    @JsonKey(name: 'refresh_token') required String refreshToken,
+  }) = _AuthTokens;
 
-  final String accessToken;
-  final String refreshToken;
-
-  Map<String, dynamic> toJson() => {'access_token': accessToken, 'refresh_token': refreshToken};
+  factory AuthTokens.fromJson(Map<String, dynamic> json) => _$AuthTokensFromJson(json);
 
   @override
-  List<Object?> get props => [accessToken, refreshToken];
-
-  @override
-  String toString() => 'AuthTokens(***)'; // never log tokens
+  String toString() => 'AuthTokens(***)'; // never log tokens; freezed keeps a hand-written toString
 }
 ```
+
+`AuthTokens` is a freezed class (`freezed_annotation` + `json_annotation`, dev `freezed`/`json_serializable`/`build_runner`, then `dart run build_runner build -d`). Without codegen, hand-write the same class with `==`/`hashCode` and keep the `toString` override.
 
 `TokenStorage` is any class with `Future<AuthTokens?> read()`, `Future<void> write(AuthTokens)` and `Future<void> clear()`. Keep the tokens in secure storage (flutter_secure_storage), not in shared_preferences. Cache them in memory too, because every request reads them. `onSessionExpired` tells the app's auth state that the user is signed out. If `auth-session-skill` is installed, its `TokenStorage` and `AuthRepository.sessionExpired()` fit these exactly.
 
