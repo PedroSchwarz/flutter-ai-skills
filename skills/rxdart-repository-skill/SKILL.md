@@ -177,20 +177,15 @@ Logout wiring (app layer): wherever the app reacts to the session ending (e.g. a
 
 ```dart
 // presentation/profile/cubit/profile_cubit.dart
-@freezed
-sealed class ProfileStatus with _$ProfileStatus {
-  const factory ProfileStatus.idle() = ProfileStatusIdle;
-  const factory ProfileStatus.loading() = ProfileStatusLoading;
-  const factory ProfileStatus.saving() = ProfileStatusSaving;
-  const factory ProfileStatus.failure(UserFailure failure) = ProfileStatusFailure;
-}
+enum ProfileStatus { idle, loading, saving, failure }
 
-/// The user stays visible through every status, so it's a field next to a sealed status.
+/// The user stays on screen through every status, so one class holds it all.
 @freezed
 abstract class ProfileState with _$ProfileState {
   const factory ProfileState({
     User? user,
-    @Default(ProfileStatus.idle()) ProfileStatus status,
+    @Default(ProfileStatus.idle) ProfileStatus status,
+    UserFailure? failure,
   }) = _ProfileState;
 }
 
@@ -211,27 +206,27 @@ class ProfileCubit extends Cubit<ProfileState> {
   }
 
   Future<void> load() async {
-    if (state.status is ProfileStatusLoading) return;
-    emit(state.copyWith(status: const ProfileStatus.loading()));
+    if (state.status == ProfileStatus.loading) return;
+    emit(state.copyWith(status: ProfileStatus.loading, failure: null));
     try {
       await _repository.refresh(); // the user itself arrives through the stream
       if (isClosed) return;
-      emit(state.copyWith(status: const ProfileStatus.idle()));
+      emit(state.copyWith(status: ProfileStatus.idle));
     } on UserException catch (e) {
       if (isClosed) return;
-      emit(state.copyWith(status: ProfileStatus.failure(e.failure)));
+      emit(state.copyWith(status: ProfileStatus.failure, failure: e.failure));
     }
   }
 
   Future<void> rename(String name) async {
-    emit(state.copyWith(status: const ProfileStatus.saving()));
+    emit(state.copyWith(status: ProfileStatus.saving, failure: null));
     try {
       await _repository.updateName(name);
       if (isClosed) return;
-      emit(state.copyWith(status: const ProfileStatus.idle()));
+      emit(state.copyWith(status: ProfileStatus.idle));
     } on UserException catch (e) {
       if (isClosed) return;
-      emit(state.copyWith(status: ProfileStatus.failure(e.failure)));
+      emit(state.copyWith(status: ProfileStatus.failure, failure: e.failure));
     }
   }
 
@@ -243,7 +238,7 @@ class ProfileCubit extends Cubit<ProfileState> {
 }
 ```
 
-The user stays on screen through every status, so `ProfileState` is one freezed class with `User? user` next to a sealed `ProfileStatus` (`idle` / `loading` / `saving` / `failure(UserFailure)`). freezed's `copyWith(user: null)` really clears the user. Both live in the cubit file, with `part 'profile_cubit.freezed.dart';`.
+The user stays on screen through every status, so `ProfileState` is a single-constructor freezed class: `User? user`, a `ProfileStatus` enum and a nullable `UserFailure`. freezed's `copyWith(user: null)` / `copyWith(failure: null)` really clear the field. A sealed union fits screens whose states carry different data (see `bloc-skill`, if installed). Both live in the cubit file, with `part 'profile_cubit.freezed.dart';`.
 
 Key points:
 - **The user only enters bloc state from the stream**, never from `refresh()`'s return value. So edits made elsewhere (another screen, a push, logout) show up here automatically, and there's exactly one path to test.
