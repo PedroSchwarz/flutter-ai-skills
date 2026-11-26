@@ -15,6 +15,7 @@ description: Flutter runtime performance in production apps. Covers measuring in
    - **Raster thread** spikes are painting cost: saveLayer, clips, shadows, big images.
 3. **Track Widget Rebuilds** (DevTools → Flutter Inspector / Performance) shows what rebuilds per frame. **Memory → diff snapshots** shows leaks (disposed screens whose objects survive).
 4. **Impeller** is the default renderer on iOS and Android, so shader-compilation jank and SkSL warm-up are no longer things to tune. If a device misbehaves, compare with `--no-enable-impeller` before deeper work.
+5. Going deeper on jank (UI vs raster classification, Impeller costs and Vulkan/OpenGL ES fallback, device tiers): `rendering-frame-budget-skill`, if installed.
 
 ## Rules
 

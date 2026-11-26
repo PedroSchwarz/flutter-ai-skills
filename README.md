@@ -29,6 +29,10 @@ The repo is private, so this uses your local git credentials (SSH key or `gh aut
 | `performance-skill` | Profiling, rebuild scoping, lists, images, isolates, animations, perf tests |
 | `accessibility-skill` | Semantics, tap targets, text scaling, announcements, guideline tests |
 | `animation-skill` | Implicit vs explicit, AnimationController lifecycle, staggered/state-triggered/gesture-physics animations, go_router transitions, Hero, animation tests |
+| `foundation-architecture-skill` | Staff-level foundations: pub workspaces, shared widget kit, service layer lifecycle, feature boundaries, lint policy, ADRs |
+| `perf-dashboard-skill` | Measuring feed load, frames, startup, memory and battery; Sentry/Firebase reporting, in-app debug dashboard, CI perf budgets |
+| `rendering-frame-budget-skill` | Deep jank work: timeline reading, Impeller costs, rebuild analysis, raster strategy, low-end vs flagship device tiers |
+| `add-to-app-native-bridges-skill` | Add-to-app engines on iOS/Android, Pigeon, high-throughput channels, FFI and native assets, wrapping native SDKs |
 
 Each skill works on its own and adapts to the project's stack. Where another skill goes deeper, it's mentioned as optional.
 
