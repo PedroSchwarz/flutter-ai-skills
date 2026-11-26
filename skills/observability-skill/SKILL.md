@@ -108,7 +108,9 @@ Register it in the locator (`registerSingleton<ErrorReporter>(reporter)`) and pa
 ```dart
 // app/bootstrap.dart
 Future<void> bootstrap(Future<Widget> Function() builder, {required AppConfig config}) async {
-  WidgetsFlutterBinding.ensureInitialized();
+  // Sentry's binding, not WidgetsFlutterBinding: once a plain binding exists,
+  // Sentry can't install its own and slow/frozen frame tracking is lost.
+  SentryWidgetsFlutterBinding.ensureInitialized();
   configureLogging(config, debug: kDebugMode);
   final reporter = ErrorReporter(enabled: config.sentryDsn != null);
 
